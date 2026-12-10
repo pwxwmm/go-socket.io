@@ -81,7 +81,14 @@ func newMessageConn(raw net.Conn, source io.Reader, clientSide bool, maxBytes, w
 	c := &messageConn{raw: raw, state: state, maxBytes: maxBytes, writeBuf: writeBuf}
 	c.reader = wsutil.NewReader(source, state)
 	c.reader.CheckUTF8 = true
-	c.reader.OnIntermediate = c.control
+	c.reader.OnIntermediate = func(h ws.Header, body io.Reader) error {
+		// A control frame cut off between fragments ends the input inside the message:
+		// io.EOF from its handler would end the message as if it were complete.
+		if err := c.control(h, body); !errors.Is(err, io.EOF) {
+			return err
+		}
+		return io.ErrUnexpectedEOF
+	}
 	c.reader.OnContinuation = func(h ws.Header, _ io.Reader) error {
 		if h.Length > int64(c.maxBytes)-c.total {
 			return ErrTooLarge

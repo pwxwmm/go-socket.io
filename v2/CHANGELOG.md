@@ -324,3 +324,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   API, the memory and Redis broadcast, `Server.Adapter` and the `redigo` dependency (and
   the test-only `miniredis` and the `uuid` dependency with it). The v1 code stays in the v1
   module at the repository root.
+
+### Fixed
+
+- `engineio/transport/websocket`: a connection whose input ends in a control frame cut off
+  between the fragments of a data message fails the read with `io.ErrUnexpectedEOF`. Before,
+  `NextReader` returned the fragments read so far as a complete packet.
