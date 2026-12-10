@@ -312,8 +312,11 @@ func FuzzUpgradeSequence(f *testing.F) {
 			pauses += c.paused
 			c.mu.Unlock()
 		}
-		if pauses > 1 || s.Transport() == "websocket" && pauses != 1 {
-			t.Fatalf("%d pauses, transport %s: more than one switch", pauses, s.Transport())
+		if pauses > 1 {
+			t.Fatalf("%d pauses: more than one switch", pauses)
+		}
+		if s.Transport() == "websocket" && pauses != 1 {
+			t.Fatalf("on websocket with %d pauses", pauses)
 		}
 		if upgraded && s.Transport() != "websocket" {
 			t.Fatalf("the completed upgrade ends on %s", s.Transport())
