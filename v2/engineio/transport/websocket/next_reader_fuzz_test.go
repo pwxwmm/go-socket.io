@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/url"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/gobwas/ws"
 
@@ -50,8 +51,9 @@ func (c *countingReader) Read(p []byte) (int, error) {
 // carries, reassembled and unmasked, with their opcodes. When a message's data, counted
 // over its frames, exceeds limit, tooLarge is the index of that message and tooLargeAt
 // the offset just past the header that exceeds it; the reading stops there. Otherwise
-// tooLarge is -1. It checks no other rule: frames that a conforming reader rejects are
-// read as they come.
+// tooLarge is -1. The reading also stops at a close frame, at a truncated frame and at
+// the first frame or text message that RFC 6455 makes the reader of the given role
+// reject, so every message it returns is one a conforming reader must deliver.
 type peerMessages struct {
 	ops        []ws.OpCode
 	msgs       [][]byte
@@ -59,18 +61,22 @@ type peerMessages struct {
 	tooLargeAt int
 }
 
-func readPeerMessages(data []byte, limit int) peerMessages {
+func readPeerMessages(data []byte, limit int, clientSide bool) peerMessages {
 	m := peerMessages{tooLarge: -1}
 	r := bytes.NewReader(data)
 	var op ws.OpCode
 	var msg []byte
 	var total int64
+	var fragmented bool
 	for {
 		h, err := ws.ReadHeader(r)
-		if err != nil {
+		control := h.OpCode.IsControl()
+		if err != nil || h.Rsv != 0 || h.OpCode > ws.OpBinary && h.OpCode < ws.OpClose || h.OpCode > ws.OpPong ||
+			h.Masked == clientSide || control && (!h.Fin || h.Length > 125) || h.OpCode == ws.OpClose ||
+			!control && (h.OpCode == ws.OpContinuation) != fragmented {
 			return m
 		}
-		if !h.OpCode.IsControl() {
+		if !control {
 			if h.OpCode != ws.OpContinuation {
 				op, msg, total = h.OpCode, nil, 0
 			}
@@ -90,9 +96,13 @@ func readPeerMessages(data []byte, limit int) peerMessages {
 		if h.Masked {
 			ws.Cipher(body, h.Mask, 0)
 		}
-		if msg = append(msg, body...); h.Fin {
-			m.ops, m.msgs = append(m.ops, op), append(m.msgs, msg)
+		if msg, fragmented = append(msg, body...), !h.Fin; fragmented {
+			continue
 		}
+		if op == ws.OpText && !utf8.Valid(msg) {
+			return m
+		}
+		m.ops, m.msgs = append(m.ops, op), append(m.msgs, msg)
 	}
 }
 
@@ -100,7 +110,8 @@ func readPeerMessages(data []byte, limit int) peerMessages {
 // a connection, in both endpoint roles. Each packet it returns re-encodes to the data
 // message that carried it, else the message is rejected. A message whose data exceeds
 // the limit is rejected once the header that exceeds it has been read, before any of
-// that frame's data: it is never buffered whole.
+// that frame's data: it is never buffered whole. A message that the reference reads
+// and Decode accepts is delivered.
 func FuzzNextReader(f *testing.F) {
 	text := func(s string) ws.Frame { return ws.NewTextFrame([]byte(s)) }
 	part := func(op ws.OpCode, fin bool, s string) ws.Frame { return ws.NewFrame(op, fin, []byte(s)) }
@@ -134,7 +145,13 @@ func FuzzNextReader(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := readPeerMessages(data, maxBytes)
+		want := readPeerMessages(data, maxBytes, clientSide)
+		frameOf := func(i int) frame.Type {
+			if want.ops[i] == ws.OpBinary {
+				return frame.Binary
+			}
+			return frame.String
+		}
 		for i := 0; ; i++ {
 			ft, pt, r, err := c.NextReader()
 			if err != nil {
@@ -148,6 +165,11 @@ func FuzzNextReader(f *testing.F) {
 				if errors.Is(err, ErrTooLarge) && i != want.tooLarge {
 					t.Fatalf("message %d rejected as too large, the reference finds message %d over %d", i, want.tooLarge, maxBytes)
 				}
+				if i < len(want.msgs) {
+					if _, decodeErr := Decode(frameOf(i), want.msgs[i], maxBytes); decodeErr == nil {
+						t.Fatalf("message %d %v %q rejected with %v; it is valid and decodes", i, want.ops[i], want.msgs[i], err)
+					}
+				}
 				if _, _, _, again := c.NextReader(); again == nil {
 					t.Fatal("read succeeded on a failed connection")
 				}
@@ -157,10 +179,7 @@ func FuzzNextReader(f *testing.F) {
 				t.Fatalf("message %d read; the reference finds %d", i, len(want.msgs))
 			}
 			got, _ := io.ReadAll(r)
-			wantFrame := frame.String
-			if want.ops[i] == ws.OpBinary {
-				wantFrame = frame.Binary
-			}
+			wantFrame := frameOf(i)
 			mt, wire, err := Encode(Packet{Frame: ft, Type: pt, Data: got}, wantFrame == frame.Binary, maxBytes)
 			if err != nil || mt != wantFrame || !bytes.Equal(wire, want.msgs[i]) {
 				t.Fatalf("message %d %v %q read as %v/%v %q; re-encoded %v %q, %v",
