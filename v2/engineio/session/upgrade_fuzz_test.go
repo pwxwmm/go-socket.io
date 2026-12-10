@@ -146,7 +146,10 @@ const (
 // whose application reads it all along, then closes the session. The session switches
 // at most once (the old connection is paused only right before the switch), every
 // connection is closed, the session logs one close record, and no goroutine of the
-// library is left.
+// library is left. An upgrade that completes the protocol must switch: when the
+// candidate of a 1 min window gets `2probe` and then `5`, with no other packet on it and
+// no close or drop in between, it is answered with PONG `probe`, the session moves to it
+// and closes old, and ends on websocket.
 func FuzzUpgradeSequence(f *testing.F) {
 	for _, seed := range [][]byte{
 		{opAccept, opProbe, opUpgrade, opCandidateMessage, opWrite},            // completed upgrade
@@ -197,6 +200,10 @@ func FuzzUpgradeSequence(f *testing.F) {
 		}()
 
 		var candidate *fuzzConn
+		// steps of the candidate's upgrade protocol so far: 1 accepted with a 1 min window,
+		// 2 probed; 0 when something else happened to it. open is false once the session may
+		// have been closed.
+		steps, open, upgraded := 0, true, false
 		toCandidate := func(pt packet.Type, data string) {
 			if candidate != nil {
 				candidate.deliver(t, pt, data)
@@ -210,6 +217,10 @@ func FuzzUpgradeSequence(f *testing.F) {
 					window = time.Millisecond
 				}
 				if s.reserveUpgrade(window) {
+					steps = 0
+					if window == time.Minute {
+						steps = 1
+					}
 					candidate = newFuzzConn()
 					conns = append(conns, candidate)
 					s.Upgrade("websocket", candidate)
@@ -220,33 +231,56 @@ func FuzzUpgradeSequence(f *testing.F) {
 				}
 			case opProbe:
 				toCandidate(packet.PING, "probe")
+				if steps++; steps != 2 {
+					steps = 0
+				}
 			case opUpgrade:
 				toCandidate(packet.UPGRADE, "")
 				if candidate != nil {
 					upgradeEnded(t, s, old, candidate)
 				}
+				if steps == 2 && open {
+					s.upgradeLocker.RLock()
+					switched := s.conn == transport.Conn(candidate)
+					s.upgradeLocker.RUnlock()
+					if w := candidate.written(); !switched || !old.isClosed() || len(w) == 0 ||
+						w[0] != (writtenPacket{ft: frame.String, pt: packet.PONG, data: "probe"}) {
+						t.Fatalf("completed upgrade: switched %v, old closed %v, written to the candidate %v",
+							switched, old.isClosed(), w)
+					}
+					upgraded = true
+				}
+				steps = 0
 			case opUpgradeRacing:
 				toCandidate(packet.UPGRADE, "")
+				steps = 0
 			case opCandidateMessage:
 				toCandidate(packet.MESSAGE, "data")
+				steps = 0
 			case opCandidateClose:
 				toCandidate(packet.CLOSE, "")
+				steps = 0
 			case opCandidateNoop:
 				toCandidate(packet.NOOP, "")
+				steps = 0
 			case opCandidateGone:
 				if candidate != nil {
 					_ = candidate.Close()
 				}
+				steps = 0
 			case opOldMessage:
 				old.deliver(t, packet.MESSAGE, "data")
 			case opOldClose:
 				old.deliver(t, packet.CLOSE, "")
+				open = false
 			case opOldPong:
 				old.deliver(t, packet.PONG, "")
 			case opOldPing:
 				old.deliver(t, packet.PING, "")
+				open = false
 			case opOldGone:
 				_ = old.Close()
+				open = false
 			case opWrite:
 				if w, err := s.NextWriter(frame.String); err == nil {
 					_, _ = w.Write([]byte("data"))
@@ -254,6 +288,7 @@ func FuzzUpgradeSequence(f *testing.F) {
 				}
 			case opSessionClose:
 				_ = s.Close()
+				open = false
 			case opWait:
 				time.Sleep(2 * time.Millisecond)
 			}
@@ -279,6 +314,9 @@ func FuzzUpgradeSequence(f *testing.F) {
 		}
 		if pauses > 1 || s.Transport() == "websocket" && pauses != 1 {
 			t.Fatalf("%d pauses, transport %s: more than one switch", pauses, s.Transport())
+		}
+		if upgraded && s.Transport() != "websocket" {
+			t.Fatalf("the completed upgrade ends on %s", s.Transport())
 		}
 		if got := rec.Find("engineio: session close"); len(got) != 1 {
 			t.Fatalf("%d close records", len(got))
