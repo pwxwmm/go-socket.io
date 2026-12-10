@@ -254,6 +254,44 @@ func TestTruncatedAndClosed(t *testing.T) {
 	}
 }
 
+// recordingConn is a sourceConn that keeps what is written to it.
+type recordingConn struct {
+	sourceConn
+	written bytes.Buffer
+}
+
+func (c *recordingConn) Write(p []byte) (int, error) { return c.written.Write(p) }
+
+// TestCloseFrameCutBetweenFragments: when the input ends after the header of a close
+// frame that follows a fragment without FIN, before any byte of the close payload, the
+// read fails with io.ErrUnexpectedEOF in both roles. The fragment is not returned as a
+// message, the connection stays failed and no close frame is sent.
+func TestCloseFrameCutBetweenFragments(t *testing.T) {
+	for _, clientSide := range []bool{false, true} {
+		t.Run(fmt.Sprintf("clientSide=%v", clientSide), func(t *testing.T) {
+			in := bytes.NewBuffer(peerFrames(!clientSide, ws.NewFrame(ws.OpText, false, []byte("4ab"))))
+			cut := ws.Header{Fin: true, OpCode: ws.OpClose, Length: 2, Masked: !clientSide}
+			if err := ws.WriteHeader(in, cut); err != nil {
+				t.Fatal(err)
+			}
+			raw := &recordingConn{sourceConn: sourceConn{src: in}}
+			c, err := newMessageConn(raw, nil, clientSide, 64, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, body, err := c.readMessage(); body != nil || !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("readMessage = %q, %v; want no message and io.ErrUnexpectedEOF", body, err)
+			}
+			if _, _, err := c.readMessage(); err == nil {
+				t.Fatal("a read after the failure succeeded")
+			}
+			if raw.written.Len() != 0 {
+				t.Fatalf("wrote % x; want no close frame", raw.written.Bytes())
+			}
+		})
+	}
+}
+
 func TestConcurrentWriters(t *testing.T) {
 	server, peer := connectionPair(t, 100)
 	client, err := newMessageConn(peer, nil, true, 100, 0)
