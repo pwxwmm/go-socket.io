@@ -80,10 +80,11 @@ func readPeerMessages(data []byte, limit int, clientSide bool) peerMessages {
 			if h.OpCode != ws.OpContinuation {
 				op, msg, total = h.OpCode, nil, 0
 			}
-			if total += h.Length; total > int64(limit) {
+			if h.Length > int64(limit)-total { // as the implementation counts: no overflow
 				m.tooLarge, m.tooLargeAt = len(m.msgs), len(data)-r.Len()
 				return m
 			}
+			total += h.Length
 		}
 		if h.Length > int64(r.Len()) {
 			return m
@@ -138,6 +139,9 @@ func FuzzNextReader(f *testing.F) {
 	}
 	f.Add([]byte{0x81, 0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 2, 3, 4}, uint16(63), false) // 2^63-1 announced
 	f.Add([]byte{0x81, 0x84, 1, 2, 3}, uint16(63), false)                                                    // truncated
+	// One data byte, then a continuation that announces 2^63-1 more: the sum exceeds int64. Client role, then server role.
+	f.Add([]byte("\x01\x014\x80\x7f\x7f\xff\xff\xff\xff\xff\xff\xff"), uint16(62), true)
+	f.Add([]byte("\x01\x81\x37\xfa\x21\x3d\x03\x80\xff\x7f\xff\xff\xff\xff\xff\xff\xff\x37\xfa\x21\x3d"), uint16(62), false)
 	f.Fuzz(func(t *testing.T, data []byte, limit uint16, clientSide bool) {
 		maxBytes := int(limit)%512 + 1
 		src := &countingReader{r: bytes.NewReader(data)}
