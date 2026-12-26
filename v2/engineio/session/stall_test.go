@@ -18,6 +18,7 @@ import (
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/internal/logtest"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal/splitwrite"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
@@ -25,27 +26,31 @@ import (
 
 // stalledConn returns a server connection of the named transport with WriteTimeout
 // timeout (and a message limit above 16 MiB) and its peer, a raw TCP connection that has
-// read nothing; on polling the peer has sent one GET. A failed websocket Dial or Accept
-// fails the test, within 5 s.
+// read nothing; on polling the peer has sent one GET. The server writes in parts, so that
+// the peer stalls a large write on Windows too (splitwrite.Listener). A failed websocket
+// Dial or Accept fails the test, within 5 s.
 func stalledConn(t *testing.T, name string, timeout time.Duration) (transport.Conn, net.Conn) {
 	t.Helper()
 	var conn transport.Conn
 	accepted := make(chan transport.Conn, 1)
 	refused := make(chan error, 1)
-	var srv *httptest.Server
+	var handler http.Handler
 	if name == "polling" {
 		conn, _ = (&polling.Transport{WriteTimeout: timeout}).Accept(nil, httptest.NewRequest(http.MethodGet, "/", nil))
-		srv = httptest.NewServer(conn.(http.Handler))
+		handler = conn.(http.Handler)
 	} else {
-		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			c, err := (&websocket.Transport{WriteTimeout: timeout, MaxPayload: 32 << 20}).Accept(w, r)
 			if err != nil {
 				refused <- err
 				return
 			}
 			accepted <- c
-		}))
+		})
 	}
+	srv := httptest.NewUnstartedServer(handler)
+	srv.Listener = splitwrite.Listener(srv.Listener)
+	srv.Start()
 	t.Cleanup(srv.Close)
 	var peer net.Conn
 	var err error

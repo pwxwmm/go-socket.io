@@ -20,6 +20,7 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/internal/logtest"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal/splitwrite"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/session"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
@@ -105,7 +106,7 @@ func newGuardFixture(t *testing.T, opts *engineio.Options) *guardFixture {
 	f.srv = engineio.NewServer(opts)
 	ts := httptest.NewUnstartedServer(f.srv)
 	ln := &trackingListener{Listener: ts.Listener}
-	ts.Listener = ln
+	ts.Listener = splitwrite.Listener(ln) // a stalled peer blocks a large write on Windows too
 	ts.Start()
 	f.url = ts.URL
 	t.Cleanup(func() {

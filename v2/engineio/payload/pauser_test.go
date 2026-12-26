@@ -224,43 +224,42 @@ func TestPauserCannotWorkingAfterPause(t *testing.T) {
 	p.Done()
 }
 
+// TestPauserRandom starts 1000 workers around a Pause, half of them once it is pending, and
+// checks that Pause admits them and stays pending until the last of all workers is done. That
+// one is held back until the others have finished; the 50 ms let a Pause that does not wait
+// for it return, and a correct one cannot.
 func TestPauserRandom(t *testing.T) {
 	p := newPauser()
-	wg := sync.WaitGroup{}
-	n := 100
+	var started, done sync.WaitGroup
+	release := make(chan struct{})
 
-	f := func() {
-		defer wg.Done()
-		should := assert.New(t)
-		r := rand.New(rand.NewSource(time.Now().UnixNano()))
-		time.Sleep(time.Millisecond * time.Duration(r.Intn(n)))
-		ok := p.Working()
-		should.True(ok)
-		defer p.Done()
-		time.Sleep(time.Millisecond * time.Duration(r.Intn(n)))
+	assert.True(t, p.Working()) // the last worker; it also keeps Pause pending while the others start
+	for i := 0; i < 1000; i++ {
+		started.Add(1)
+		done.Add(1)
+		go func(late bool) {
+			defer done.Done()
+			if late {
+				<-p.PausingTrigger()
+			}
+			ok := p.Working()
+			started.Done()
+			assert.True(t, ok)
+			<-release
+			p.Done()
+		}(i%2 == 1)
 	}
 
-	max := 1000
-	wg.Add(max)
-	for i := 0; i < max; i++ {
-		go f()
+	paused := make(chan bool, 1)
+	go func() { paused <- p.Pause() }()
+	started.Wait()
+	close(release)
+	done.Wait()
+	select {
+	case <-paused:
+		t.Fatal("Pause returned while a worker was active")
+	case <-time.After(50 * time.Millisecond):
 	}
-
-	should := assert.New(t)
-	// Make sure waiting pause.
-	ok := p.Working()
-	should.True(ok)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		time.Sleep(time.Millisecond * time.Duration(n/2))
-		p.Done()
-	}()
-
-	start := time.Now()
-	ok = p.Pause()
-	end := time.Now()
-	should.True(ok)
-	should.True(end.Sub(start) > time.Millisecond)
-	wg.Wait()
+	p.Done()
+	assert.True(t, <-paused)
 }
