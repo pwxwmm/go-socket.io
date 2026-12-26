@@ -224,15 +224,16 @@ func TestPauserCannotWorkingAfterPause(t *testing.T) {
 	p.Done()
 }
 
-// TestPauserRandom starts 1000 workers around a pending Pause (half before it, half after its
-// trigger) and checks that Pause waits for all of them. Channels, not sleeps, fix the order.
+// TestPauserRandom starts 1000 workers around a Pause, half of them once it is pending, and
+// checks that Pause admits them and stays pending until the last of all workers is done. That
+// one is held back until the others have finished; the 50 ms let a Pause that does not wait
+// for it return, and a correct one cannot.
 func TestPauserRandom(t *testing.T) {
 	p := newPauser()
 	var started, done sync.WaitGroup
-	var released int32
 	release := make(chan struct{})
 
-	assert.True(t, p.Working()) // held until every worker runs, so Pause cannot finish early
+	assert.True(t, p.Working()) // the last worker; it also keeps Pause pending while the others start
 	for i := 0; i < 1000; i++ {
 		started.Add(1)
 		done.Add(1)
@@ -249,13 +250,16 @@ func TestPauserRandom(t *testing.T) {
 		}(i%2 == 1)
 	}
 
-	paused := make(chan bool) // Pause returned true after the workers were released
-	go func() { ok := p.Pause(); paused <- ok && atomic.LoadInt32(&released) == 1 }()
-	<-p.PausingTrigger()
+	paused := make(chan bool, 1)
+	go func() { paused <- p.Pause() }()
 	started.Wait()
-	atomic.StoreInt32(&released, 1)
 	close(release)
+	done.Wait()
+	select {
+	case <-paused:
+		t.Fatal("Pause returned while a worker was active")
+	case <-time.After(50 * time.Millisecond):
+	}
 	p.Done()
 	assert.True(t, <-paused)
-	done.Wait()
 }
