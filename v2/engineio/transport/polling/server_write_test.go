@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal/splitwrite"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 )
 
@@ -86,8 +87,9 @@ func TestServerGetFlushErrorDuringWrite(t *testing.T) {
 // WriteTimeout, by an earlier deadline set through SetWriteDeadline, which bounds the
 // wait for the poll as well, and by a shorter http.Server.WriteTimeout, which the
 // transport never extends: a body written after that deadline fails at once. The client
-// sends a GET and never reads; a 16 MiB body exceeds what the loopback socket buffers
-// hold. The writer fails within the bound plus a 3 s margin, below the 10 s default.
+// sends a GET and never reads; a 16 MiB body, written in parts (splitwrite.Listener),
+// exceeds what the loopback socket buffers hold. The writer fails within the bound plus a
+// 3 s margin, below the 10 s default.
 //
 // The deadline of SetWriteDeadline is set once the poll waits and the packet is ready,
 // just before the hand-over, so that it normally passes during the body write. On a
@@ -111,6 +113,7 @@ func TestServerBodyWriteDeadline(t *testing.T) {
 			conn := newServerConn(tc.tr, httptest.NewRequest(http.MethodGet, "/", nil))
 			t.Cleanup(func() { _ = conn.Close() })
 			srv := httptest.NewUnstartedServer(conn)
+			srv.Listener = splitwrite.Listener(srv.Listener)
 			srv.Config.WriteTimeout = tc.server
 			srv.Start()
 			t.Cleanup(srv.Close)
