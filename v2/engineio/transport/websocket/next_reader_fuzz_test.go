@@ -124,9 +124,9 @@ func FuzzNextReader(f *testing.F) {
 		{[]ws.Frame{text("4a"), text("6"), text("3probe"), text("5")}, 64},
 		{[]ws.Frame{ws.NewBinaryFrame([]byte{0, 1, 2}), ws.NewBinaryFrame(nil), text("bAQID")}, 64},
 		{[]ws.Frame{part(ws.OpText, false, "4ab"), ws.NewPingFrame([]byte("p")), part(ws.OpContinuation, true, "cd")}, 64},
-		{[]ws.Frame{text("4abcdefg")}, 8},                                                       // exactly the limit
-		{[]ws.Frame{text("4abcdefgh")}, 8},                                                      // one byte over
-		{[]ws.Frame{part(ws.OpText, false, "4abcd"), part(ws.OpContinuation, true, "efgh")}, 8}, // over across fragments
+		{[]ws.Frame{text("4abcdefg")}, 8},                                                                                           // exactly the limit
+		{[]ws.Frame{text("4abcdefgh")}, 8},                                                                                          // one byte over
+		{[]ws.Frame{part(ws.OpText, false, "4a"), part(ws.OpContinuation, false, "bcd"), part(ws.OpContinuation, true, "efgh")}, 8}, // over across three fragments
 		{[]ws.Frame{part(ws.OpBinary, false, "1234"), ws.NewPongFrame(nil), part(ws.OpContinuation, true, "56789")}, 8},
 		{[]ws.Frame{text("4ok"), ws.NewBinaryFrame(bytes.Repeat([]byte{7}, 200))}, 64},
 		{[]ws.Frame{text("")}, 64}, {[]ws.Frame{text("7")}, 64}, {[]ws.Frame{text("b!")}, 64}, // invalid packets
@@ -139,9 +139,9 @@ func FuzzNextReader(f *testing.F) {
 	}
 	f.Add([]byte{0x81, 0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 2, 3, 4}, uint16(63), false) // 2^63-1 announced
 	f.Add([]byte{0x81, 0x84, 1, 2, 3}, uint16(63), false)                                                    // truncated
-	// One data byte, then a continuation that announces 2^63-1 more: the sum exceeds int64. Client role, then server role.
-	f.Add([]byte("\x01\x014\x80\x7f\x7f\xff\xff\xff\xff\xff\xff\xff"), uint16(62), true)
-	f.Add([]byte("\x01\x81\x37\xfa\x21\x3d\x03\x80\xff\x7f\xff\xff\xff\xff\xff\xff\xff\x37\xfa\x21\x3d"), uint16(62), false)
+	// One data byte, then a continuation that announces 2^63-1 more, so the sum exceeds int64, and sends one. Client role, then server role.
+	f.Add([]byte("\x01\x014\x80\x7f\x7f\xff\xff\xff\xff\xff\xff\xffa"), uint16(62), true)
+	f.Add([]byte("\x01\x81\x37\xfa\x21\x3d\x03\x80\xff\x7f\xff\xff\xff\xff\xff\xff\xff\x37\xfa\x21\x3da"), uint16(62), false)
 	f.Fuzz(func(t *testing.T, data []byte, limit uint16, clientSide bool) {
 		maxBytes := int(limit)%512 + 1
 		src := &countingReader{r: bytes.NewReader(data)}
