@@ -324,3 +324,11 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   API, the memory and Redis broadcast, `Server.Adapter` and the `redigo` dependency (and
   the test-only `miniredis` and the `uuid` dependency with it). The v1 code stays in the v1
   module at the repository root.
+
+### Fixed
+
+- `engineio/transport/websocket`: a close frame that arrives between the fragments of a data
+  message and announces a payload, when the input ends before the first byte of that payload,
+  fails the read with an error that matches `io.ErrUnexpectedEOF`; later reads fail too, and
+  no close frame is sent. Before, the fragments read so far were taken for the complete
+  message, which `NextReader` then decoded.
