@@ -330,5 +330,5 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - `engineio/transport/websocket`: a close frame that arrives between the fragments of a data
   message and announces a payload, when the input ends before the first byte of that payload,
   fails the read with an error that matches `io.ErrUnexpectedEOF`; later reads fail too, and
-  no close frame is sent. Before, `NextReader` returned the fragments read so far as a
-  complete packet.
+  no close frame is sent. Before, the fragments read so far were taken for the complete
+  message, which `NextReader` then decoded.
