@@ -84,9 +84,20 @@ func FuzzServerPost(f *testing.F) {
 		if announce {
 			length = int64(len(body))
 		}
-		rec := serverPost(conn, "text/plain;charset=UTF-8", src, length)
+		posted := make(chan *httptest.ResponseRecorder, 1)
+		go func() { posted <- serverPost(conn, "text/plain;charset=UTF-8", src, length) }()
+		var rec *httptest.ResponseRecorder
+		select {
+		case rec = <-posted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the POST was not answered in 5s")
+		}
 		_ = conn.Close()
-		<-done
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the reader did not stop in 5s after Close")
+		}
 
 		if len(body) > maxPayload {
 			if rec.Code != http.StatusRequestEntityTooLarge || got != nil {
