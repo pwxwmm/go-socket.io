@@ -340,7 +340,7 @@ func TestWriteBatchReleasesData(t *testing.T) {
 	}
 }
 
-// TestWriteBatchDataReused ends the payload at random moments while batches are flushed. The
+// TestWriteBatchDataReused ends the payload at a random moment while a batch is flushed. The
 // caller overwrites the data as soon as WriteBatch returns; the bytes of no body change, and
 // the race detector sees no read of them.
 func TestWriteBatchDataReused(t *testing.T) {
@@ -356,27 +356,35 @@ func TestWriteBatchDataReused(t *testing.T) {
 		for _, limit := range []int{0, size + 1, 2*size + 3} { // all packets, one or two in a body
 			for _, count := range []int{1, 4} {
 				t.Run(fmt.Sprintf("%s/limit %d/%d packets", name, limit, count), func(t *testing.T) {
-					for range 12 {
+					for range 25 {
 						p := New(0, limit)
 						ctx, cancel := context.WithCancel(t.Context())
-						after := time.Duration(rand.IntN(300)) * time.Microsecond
-						if name == "timeout" {
-							_ = p.SetWriteDeadline(time.Now().Add(after))
-						}
+						after := time.Duration(rand.IntN(800)) * time.Microsecond // the FlushOut encodes then
+						taken := make(chan struct{})
 						data := bytes.Repeat([]byte("a"), size)
 						var bodies bytes.Buffer
 						flushed := make(chan struct{})
 						go func() {
 							defer close(flushed)
 							for p.FlushOutContext(ctx, &bodies) == nil && !p.Closed() {
+								if bytes.HasSuffix(bodies.Bytes(), noopBody) {
+									return // paused: each further call returns at once
+								}
 							}
 						}()
 						var ending sync.WaitGroup
 						ending.Go(func() {
-							time.Sleep(after)
+							<-taken
+							for start := time.Now(); time.Since(start) < after; { // a sleep is too long
+								runtime.Gosched()
+							}
 							end(p, cancel)
 						})
 						_, _ = p.WriteBatch(func() []Packet {
+							if name == "timeout" {
+								_ = p.SetWriteDeadline(time.Now().Add(after))
+							}
+							close(taken)
 							return slices.Repeat([]Packet{{Frame: frame.String, Type: packet.MESSAGE, Data: data}}, count)
 						})
 						for i := range data {
