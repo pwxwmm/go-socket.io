@@ -95,13 +95,30 @@ func (c *client) Transport() string {
 }
 
 // Close ends the session and closes the connection. On polling it waits for the packets
-// already written and for the CLOSE packet to reach the server, at most one second.
+// already written and for the CLOSE packet to reach the server, at most one second; NextReader
+// and the writers do not wait with it.
 func (c *client) Close() error {
 	c.stop()
 	if sc, ok := c.conn.(SessionCloser); ok {
 		return sc.CloseSession()
 	}
 	return c.conn.Close()
+}
+
+// closeFromReader is Close for the reader, which must not wait for CLOSE to reach the server.
+// It cannot leave out CLOSE either: the reader can be the first to learn that the session ends.
+func (c *client) closeFromReader() {
+	c.stop()
+	closeConn := func() {
+		if err := c.Close(); err != nil {
+			logger.Log.Debug("engineio: close connection failed", "err", err)
+		}
+	}
+	if _, ok := c.conn.(SessionCloser); ok {
+		go closeConn() // ends within the bound of Close
+		return
+	}
+	closeConn()
 }
 
 // stop ends the heartbeat.
@@ -140,9 +157,7 @@ func (c *client) NextReader() (frame.Type, io.ReadCloser, error) {
 				err = w.Close()
 			}
 			if err != nil {
-				if closeErr := c.Close(); closeErr != nil {
-					logger.Log.Debug("engineio: close connection failed", "err", closeErr)
-				}
+				c.closeFromReader()
 				return 0, nil, c.readErr(err)
 			}
 			continue

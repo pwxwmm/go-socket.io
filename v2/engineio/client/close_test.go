@@ -1,10 +1,12 @@
 package client
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,4 +90,71 @@ func TestClientServerCloseNotAnswered(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	require.Zero(t, posts)
+}
+
+// TestClientReaderNotHeld: a reader that is answering a PING when the session ends returns at
+// once, although the server does not answer the POST that CLOSE waits for. Close itself still
+// waits, so that the message in that POST can arrive.
+func TestClientReaderNotHeld(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		pingInterval int    // ms
+		last         string // the response to the poll after the PING; empty: it waits
+		close        bool
+	}{
+		{"Close", 25000, "", true},
+		{"ping timeout", 100, "", false},
+		{"unusable response", 25000, "9", false}, // the PONG fails, and nobody else closes the client
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			posted := make(chan struct{})
+			var polls atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/plain; charset=UTF-8")
+				switch {
+				case r.Method == http.MethodPost:
+					_, _ = io.Copy(io.Discard, r.Body)
+					close(posted)
+					<-r.Context().Done()
+				case r.URL.Query().Get("sid") == "":
+					_, _ = fmt.Fprintf(w, `0{"sid":"s","upgrades":[],"pingInterval":%d,"pingTimeout":200}`, tc.pingInterval)
+				case polls.Add(1) == 1:
+					<-posted
+					_, _ = io.WriteString(w, "2")
+				case tc.last != "":
+					_, _ = io.WriteString(w, tc.last)
+				default:
+					<-r.Context().Done()
+				}
+			}))
+			defer ts.Close()
+			cl, err := (&Dialer{Transports: []transport.Transport{&polling.Transport{}}}).Dial(ts.URL, nil)
+			require.NoError(t, err)
+			w, err := cl.NextWriter(frame.String)
+			require.NoError(t, err)
+			require.NoError(t, w.Close())
+
+			// The client ends at the earliest when the reader waits to write its PONG: the test
+			// closes it then, and the ping timeout runs from that PING.
+			ended := make(chan time.Time, 1)
+			read := make(chan error, 1)
+			go func() {
+				_, _, err := cl.NextReader()
+				ended <- time.Now()
+				read <- err
+			}()
+			require.Eventually(t, func() bool { return polls.Load() == 2 }, 5*time.Second, time.Millisecond)
+			start := time.Now()
+			if tc.close {
+				time.Sleep(50 * time.Millisecond)
+				start = time.Now()
+				closed := make(chan time.Duration, 1)
+				go func() { _ = cl.Close(); closed <- time.Since(start) }()
+				defer func() { require.GreaterOrEqual(t, <-closed, time.Second) }()
+			}
+			require.Error(t, <-read)
+			require.Less(t, (<-ended).Sub(start), 800*time.Millisecond)
+			_ = cl.Close()
+		})
+	}
 }

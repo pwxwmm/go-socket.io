@@ -437,15 +437,15 @@ peer against the WebSocket transport when its dependencies are installed.
   server, so the client then ends it with `CLOSE` at once, without a `Close` of the application.
   It sends no `CLOSE` before OPEN, once `NextReader` has read the server's `CLOSE`, or when a
   request has failed, the POST in flight included: with a transport error, a status other than
-  200 or a wrong content type. `Close` of the
-  transport connection sends no `CLOSE`, so the session outlives a polling connection that an
-  upgrade replaces; the client ends the session through the optional interface
-  `client.SessionCloser`. A websocket client only closes its connection, which the server
-  notices at once. Acceptance, `-race`: the server reads a message written just before `Close`
-  and then the end of the session, on both transports; `CLOSE` arrives once, after the POST in
-  flight; one `CLOSE` after each unusable response and none in each case above; a server that
-  does not answer delays `Close` by 1 s and the reader not at all, also a reader that is
-  answering a PING when the application or the ping timeout closes the client.
+  200 or a wrong content type. `Close` of the transport connection sends no `CLOSE`, so the
+  session outlives a polling connection that an upgrade replaces; the client ends the session
+  through the optional interface `client.SessionCloser`. A websocket client only closes its
+  connection, which the server notices at once. Acceptance, `-race`: the server reads a message
+  written just before `Close` and then the end of the session, on both transports; `CLOSE`
+  arrives once, after the POST in flight; one `CLOSE` after each unusable response and none in
+  each case above; a server that does not answer delays `Close` by 1 s and the reader not at
+  all, also a reader that is answering a PING when the application or the ping timeout closes
+  the client.
 - `BenchmarkIdleConnections` (10k websocket connections, RSS and goroutines) recorded
   in `CHANGELOG.md` before and after the swap (both recorded there, with the commands, from
   `engineio/idle_bench_test.go`).
