@@ -38,6 +38,7 @@ jobs:
       gates_v2: ${{ steps.classify.outputs.gates_v2 }}
       examples_v2: ${{ steps.classify.outputs.examples_v2 }}
       experiments_v2: ${{ steps.classify.outputs.experiments_v2 }}
+      conformance_v2: ${{ steps.classify.outputs.conformance_v2 }}
       sync: ${{ steps.classify.outputs.sync }}
     steps:
       - uses: actions/checkout@v7
@@ -500,6 +501,32 @@ jobs:
       - name: Tests with race detector
         run: go test -race -count=1 $PKGS
 
+  # The official Engine.IO v4 test suite (Node) against the v2 server; selected by engineio
+  # and what it imports.
+  conformance-v2:
+    name: Conformance v2 (Engine.IO protocol suite)
+    needs: changes
+    if: needs.changes.outputs.conformance_v2 == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: v2
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          check-latest: true
+          cache-dependency-path: v2/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+      - name: Install the pinned dependencies of the suite
+        run: make conformance-deps
+      - name: Run the suite
+        run: make conformance
+
   # The js/wasm client tests in headless Chrome (ubuntu-latest has Chrome installed),
   # against the native fixture server; selected by the client, the browser transport,
   # the browser tests and what the fixture server imports.
@@ -623,7 +650,7 @@ jobs:
 
   ci-ok:
     name: ci-ok
-    needs: [changes, conformance, sync-check, gates-v1, gates-v2, lint-v1, lint-v2, test-v1, test-v2, test-v1-browser, stress-v1, jsonv2-v1, min-go-v1, min-go-v2, examples-v1, examples-v2, experiments-v2]
+    needs: [changes, conformance, sync-check, gates-v1, gates-v2, lint-v1, lint-v2, test-v1, test-v2, test-v1-browser, stress-v1, jsonv2-v1, min-go-v1, min-go-v2, conformance-v2, examples-v1, examples-v2, experiments-v2]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
