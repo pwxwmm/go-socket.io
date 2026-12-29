@@ -99,10 +99,26 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   upgrade, from the answer to the probe, a cancelled poll does not end the session unless a
   message was being sent on it: `UPGRADE` arrives on another connection, and the server can
   read it after the cancellation. The Node server ends the session in that order.
+- Close by the Go polling client: `Close` releases the reader and the writers at once, lets the
+  POST in flight finish, then sends `CLOSE` in a POST of its own, as the Node client does, and
+  aborts the waiting poll once that POST is answered. It waits at most one second for both
+  POSTs. A poll response that arrives with status 200 but is over `MaxPayload`, cut off or
+  malformed ends the client with an error; the server still has the session, so the client sends
+  it `CLOSE` at once. It sends no `CLOSE` before OPEN, once `NextReader` has read the server's
+  `CLOSE`, or when a request has failed, the POST in flight included: with a transport error, a
+  status other than 200 or a wrong content type. The Node client (`engine.io-client` 6.6.4) sends
+  `CLOSE` after a failed request too. A client that disappears without `CLOSE` while no poll
+  waits is noticed at the ping timeout.
 - Batching: a poll response carries the packets of all writers that wait for it, in the order
   they started to wait. A writer's `Close` returns once the response is written, so one
-  goroutine that writes packets one after another sends one packet per poll. The Node server
-  sends every queued packet.
+  goroutine that writes packets one after another with `NextWriter` sends one packet per poll.
+  `WriteBatch` of `engineio.BatchWriter`, which the server's connections implement, sends all
+  the messages that are ready when the poll arrives in the response to it, in order and with no
+  other packet between them, as the Node server sends its queue. The response is not limited:
+  a client that limits what it reads, as the Go client does with `MaxPayload`, must allow for
+  a whole batch, and one `WriteTimeout` bounds the write of it. A batch that an upgrade
+  overtakes moves to the new transport: each message is sent once, on one of the two. On
+  websocket each message is a data message of its own.
 - Polling payload: packets are
   separated by the record separator `0x1e`; binary packets are base64 behind a `b`
   prefix; every body is `text/plain; charset=UTF-8`, and a POST of `application/octet-stream`
@@ -111,8 +127,8 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   HTTP 413 and delivers nothing; a malformed body is HTTP 400, delivers nothing and ends
   the session. The server does not limit its responses: a response carries every packet the
   session writers hand over at once. The Go client reads a response (and the open
-  response) up to the same `MaxPayload`; a longer one fails the session with
-  `payload.ErrTooLarge`, which readers see. The client batches its POSTs up to the
+  response) up to the same `MaxPayload`; a longer one ends the session with
+  `payload.ErrTooLarge`, which readers see, and a longer poll response also with `CLOSE`. The client batches its POSTs up to the
   `maxPayload` of the open packet, and up to its `MaxPayload` (default 1 MiB) when the
   open packet carries none, as an older server's does. Sessions are looked up by `sid`; an unknown `sid` is HTTP 400.
 - Polling CORS: the polling transport writes `Access-Control-Allow-Origin` only when its

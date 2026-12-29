@@ -98,6 +98,12 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `socket.io-parser` 4.2.7). Nothing in the root package calls it yet.
 - The official Engine.IO v4 test suite (25 tests, `socketio/socket.io` at `867e752`) runs
   against `engineio.Server` in CI (roadmap 2.1): `make conformance-deps conformance`.
+- `engineio.BatchWriter` (roadmap 2.1), an optional interface of `engineio.Conn` that the
+  server's connections implement: `WriteBatch` waits for a poll and sends all the messages the
+  caller has ready then in the one response, where `NextWriter` sends one message per poll. It
+  reports how many messages were written, moves the others to the new transport on an upgrade
+  and returns `errors.ErrUnsupported` on websocket. `session.Session` and `payload.Payload`
+  have the method; on a payload with a write limit a batch can take several bodies.
 - `payload.Payload.FlushOutContext`, a `FlushOut` that fails the payload when its context is
   cancelled and ends with a `NOOP` when the deadline of its context passes; `Payload.Fail`,
   `Payload.SetUpgrading`, `Payload.Closed` and `ErrOverlap`.
@@ -224,7 +230,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   pinned Node oracles. A POST body is read up to `polling.Transport.MaxPayload` (default
   1 MiB) before decoding: 413 when larger, 400 when malformed. A poll response and a client
   POST carry every packet that the session writers hand over at once, a POST up to the
-  server's `maxPayload`, or to the client's `MaxPayload` (default 1 MiB) until it is advertised. A client response larger than its `MaxPayload` ends the session with `payload.ErrTooLarge`. Closing a polling client aborts its pending requests.
+  server's `maxPayload`, or to the client's `MaxPayload` (default 1 MiB) until it is advertised. A client response larger than its `MaxPayload` ends the session with `payload.ErrTooLarge`.
   `transport.ConnParameters` gains `MaxPayload` (JSON `maxPayload`, omitted when zero).
   A v3 peer no longer interoperates over polling.
 - `payload.New` takes the read and write limits instead of a binary flag, and `FeedIn`
@@ -353,6 +359,17 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- A message that the transport rejects, such as text that is not valid UTF-8, leaves the
+  session open and is no longer the reason in the `engineio: session close` record of a later
+  close.
+- The Go polling client sends `CLOSE` when it closes, after the POST in flight, as the Node
+  client does; `Close` waits for both for at most one second. Before, it only aborted its
+  requests: a server with no poll waiting kept the session until the ping timeout, and a
+  message written just before `Close` could be lost. A poll response that is over `MaxPayload`,
+  cut off or malformed ends the session with `CLOSE` at once. No `CLOSE` follows a failed
+  request, or the server's own `CLOSE` once it is read.
+  `client.SessionCloser` is the interface through which the client asks its transport for it;
+  `Close` of the transport connection still drops only the connection.
 - A client that cancels its waiting poll, other than during an upgrade, ends the session with
   reason `transport error`, as on the Node server. Before, the server kept the abandoned poll:
   it took the next packet, which was lost, and every later poll of the client was refused as

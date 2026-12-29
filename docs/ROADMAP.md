@@ -393,6 +393,61 @@ peer against the WebSocket transport when its dependencies are installed.
   sessions as the suite and the Node server do: a poll that waits when the session ends gets
   a last `NOOP` or `CLOSE`, a later request code 1, and an overlapping or cancelled poll ends
   the session (V2_PROTOCOL).
+- **Batched sends over polling.** The `Close` of an Engine.IO writer returns once the poll
+  response with its packet is written, so one goroutine that writes N messages needs N polls;
+  the Node server sends its whole queue in one response. `engineio.BatchWriter` is an optional
+  interface of `engineio.Conn`, and the connections of `engineio.Server` implement it;
+  `NextWriter` and `Close` keep their meaning, and with it write errors, `WriteTimeout` and
+  backpressure. `WriteBatch(take)`:
+  - waits for a poll, calls `take` once and sends the messages it returns in the response to
+    that poll, in the order of `take` and with no other packet between them, so a binary group
+    (a message and its attachments) stays contiguous;
+  - on websocket returns `errors.ErrUnsupported` without calling `take`; the caller then writes
+    each message with `NextWriter`;
+  - returns the number n of messages written and, when a message was not written, the error
+    that a single writer of that message gets. The messages before n are written, those from n
+    on are not sent. Only when the session ends during the write of a response can the client
+    have received more: a part of a response whose write failed, or all of one that a close
+    overtook, because `WriteBatch` returns at once then, as a single writer does;
+  - reads the data of the messages only until it returns, whatever the result;
+  - takes only packets of type MESSAGE: another type is an invalid message, with an error that
+    matches `payload.ErrInvalidPayload`, and does not end the session;
+  - treats an upgrade as no failure: the messages not written on polling go out on websocket,
+    one after another, and none is lost or sent twice. There a message of another goroutine can
+    come between two of them, as between two `NextWriter` calls, so a caller with binary groups
+    writes from one goroutine.
+
+  A payload with a write limit, the client's POSTs under the server's `maxPayload`, splits a
+  batch over several bodies in order and without another packet in between. A message that is
+  invalid or alone over the limit fails alone: the messages before it are written, the payload
+  stays open and the caller can go on after it. The Go client has no batch call. Acceptance,
+  `-race`: 100 mixed text and binary messages handed over to a waiting poll arrive in one
+  response, in order; a failed write, a cancelled and an overlapping poll, a passed deadline
+  and `Close` give a batch the error of a single writer and leave no goroutine; an upgrade
+  under continuous batches loses, repeats and reorders nothing, in a directed and a random
+  test, also when the pause of the upgrade ends a batch before the switch; other writers never
+  split a batch, also one over the write limit; a caller that overwrites the data as soon as
+  `WriteBatch` returns changes no response;
+  `BenchmarkPollingMessages` compares 100 `NextWriter` calls with one batch.
+- **Close of the Go polling client.** Closing the connection alone does not end the session: a
+  server with no poll waiting keeps it until the ping timeout. `Close` of the client therefore
+  sends `CLOSE`, as the Node client does. It releases the reader and the writers at once, lets
+  the POST in flight finish, so that the messages whose writers have returned are not lost, and
+  sends `CLOSE` in the next POST. It waits for both at most 1 s in all, then aborts its
+  requests, also a POST that carries messages. A poll response that arrives with status 200 but
+  cannot be used (over `MaxPayload`, cut off or malformed) leaves the session open on the
+  server, so the client then ends it with `CLOSE` at once, without a `Close` of the application.
+  It sends no `CLOSE` before OPEN, once `NextReader` has read the server's `CLOSE`, or when a
+  request has failed, the POST in flight included: with a transport error, a status other than
+  200 or a wrong content type. `Close` of the transport connection sends no `CLOSE`, so the
+  session outlives a polling connection that an upgrade replaces; the client ends the session
+  through the optional interface `client.SessionCloser`. A websocket client only closes its
+  connection, which the server notices at once. Acceptance, `-race`: the server reads a message
+  written just before `Close` and then the end of the session, on both transports; `CLOSE`
+  arrives once, after the POST in flight; one `CLOSE` after each unusable response and none in
+  each case above; a server that does not answer delays `Close` by 1 s and the reader not at
+  all, also a reader that is answering a PING when the application or the ping timeout closes
+  the client.
 - `BenchmarkIdleConnections` (10k websocket connections, RSS and goroutines) recorded
   in `CHANGELOG.md` before and after the swap (both recorded there, with the commands, from
   `engineio/idle_bench_test.go`).

@@ -17,6 +17,7 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 	"github.com/sshaplygin/go-socket.io/v2/logger"
 )
 
@@ -191,12 +192,28 @@ func (s *Session) fail(err error) error {
 }
 
 // failWrite observes a non-nil err of a transport write as "transport error", which an
-// expired WriteTimeout of the transport is, and returns it.
+// expired WriteTimeout of the transport is, and returns it. The error of a message that the
+// transport rejects is not observed, because the session goes on.
 func (s *Session) failWrite(err error) error {
-	if err != nil {
+	if err != nil && !s.rejected(err) {
 		s.observe(reasonTransportError, err)
 	}
 	return err
+}
+
+// rejected reports whether err is that of a message that the connection cannot carry. On polling
+// it can also be the failure that closed the connection, such as a malformed POST.
+func (s *Session) rejected(err error) bool {
+	if !errors.Is(err, payload.ErrInvalidPayload) && !errors.Is(err, payload.ErrTooLarge) &&
+		!errors.Is(err, websocket.ErrInvalidPacket) && !errors.Is(err, websocket.ErrTooLarge) &&
+		!errors.Is(err, transport.ErrInvalidFrame) {
+		return false
+	}
+	s.upgradeLocker.RLock()
+	conn := s.conn
+	s.upgradeLocker.RUnlock()
+	c, ok := conn.(upgrader)
+	return !ok || !c.Closed()
 }
 
 // frameReader and frameWriter observe the failures of a frame; io.EOF ends a frame.
@@ -340,6 +357,79 @@ func (s *Session) NextWriter(typ frame.Type) (io.WriteCloser, error) {
 		return nil, err
 	}
 	return frameWriter{w, s}, nil
+}
+
+// batchWriter is a connection that writes several packets as one body, as polling does.
+type batchWriter interface {
+	WriteBatch(take func() []payload.Packet) (int, error)
+}
+
+// WriteBatch implements engineio.BatchWriter.
+func (s *Session) WriteBatch(take func() []payload.Packet) (n int, err error) {
+	var rest []payload.Packet // taken and not written
+	var invalid error         // that of the first packet that is no MESSAGE; rest ends before it
+	taken := false
+	for {
+		s.upgradeLocker.RLock()
+		conn := s.conn
+		s.upgradeLocker.RUnlock()
+
+		b, ok := conn.(batchWriter)
+		if !ok && !taken {
+			return n, errors.ErrUnsupported
+		}
+		if !ok { // an upgrade came between: conn writes the rest one after another
+			written, err := s.writeEach(rest)
+			if err == nil {
+				err = invalid
+			}
+			return n + written, err
+		}
+		written, err := b.WriteBatch(func() []payload.Packet {
+			if !taken {
+				rest, invalid = messagesOf(take())
+				taken = true
+			}
+			return rest
+		})
+		n, rest = n+written, rest[written:]
+		if err == nil {
+			return n, invalid
+		}
+		// See nextWriter: conn is paused, or was replaced after the pause.
+		if op, ok := err.(payload.Error); ok && op.Temporary() || s.replaced(conn) {
+			continue
+		}
+		return n, s.failWrite(err)
+	}
+}
+
+// messagesOf returns the packets before the first one that is no MESSAGE, and the error of that
+// one: another type would act on the session of the client.
+func messagesOf(packets []payload.Packet) ([]payload.Packet, error) {
+	for i, p := range packets {
+		if p.Type != packet.MESSAGE {
+			return packets[:i], fmt.Errorf("%w: packet of type %d in a batch", payload.ErrInvalidPayload, p.Type)
+		}
+	}
+	return packets, nil
+}
+
+// writeEach writes packets one after another and returns how many it wrote.
+func (s *Session) writeEach(packets []payload.Packet) (int, error) {
+	for i, p := range packets {
+		w, err := s.nextWriter(p.Frame, p.Type)
+		if err == nil {
+			_, err = w.Write(p.Data)
+			if closeErr := w.Close(); err == nil {
+				err = closeErr
+			}
+		}
+		if err != nil {
+			return i, s.failWrite(err)
+		}
+	}
+	return len(packets), nil
 }
 
 // Upgrade moves the session to conn, a connection of the named transport, once the

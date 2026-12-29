@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -101,17 +102,28 @@ func (p *Payload) getFlush() (*flush, error) {
 
 // submit queues pkt for the FlushOut that issued the ticket f and waits for its write.
 func (p *Payload) submit(f *flush, pkt Packet) error {
-	err := validate(pkt)
-	var item *queued
+	if err := validate(pkt); err != nil {
+		if gone := p.enqueue(f); gone != nil {
+			return gone
+		}
+		return err
+	}
+	item := &queued{pkt: pkt, done: make(chan error, 1)}
+	if err := p.enqueue(f, item); err != nil {
+		return err
+	}
+	_, err := p.wait(item, nil)
+	return err
+}
 
+// enqueue returns the ticket f and queues items, next to each other, for the FlushOut that
+// issued it. It returns the failure of that FlushOut, and queues nothing, when it has ended.
+func (p *Payload) enqueue(f *flush, items ...*queued) error {
 	p.queue.mu.Lock()
 	f.open--
-	switch {
-	case f.gone != nil:
-		err = f.gone
-	case err == nil:
-		item = &queued{pkt: pkt, done: make(chan error, 1)}
-		p.queue.items = append(p.queue.items, item)
+	gone := f.gone
+	if gone == nil {
+		p.queue.items = append(p.queue.items, items...)
 	}
 	p.queue.mu.Unlock()
 
@@ -119,20 +131,130 @@ func (p *Payload) submit(f *flush, pkt Packet) error {
 	case f.wake <- struct{}{}:
 	default:
 	}
-	if item == nil {
-		return err
-	}
+	return gone
+}
 
+// wait returns the result of the write of item, or the failure of the payload when it closed
+// before. It reports stopped, without a result, when paused is closed first; nil never is.
+func (p *Payload) wait(item *queued, paused <-chan struct{}) (stopped bool, err error) {
 	select {
 	case err := <-item.done:
-		return err
+		return false, err
 	case <-p.close:
-		select {
-		case err := <-item.done:
-			return err
-		default:
-			return p.load()
+		err = p.load()
+	case <-paused:
+		stopped = true
+	}
+	select {
+	case err := <-item.done:
+		return false, err
+	default:
+		return stopped, err
+	}
+}
+
+// WriteBatch writes several packets with one call: it waits for a FlushOut as NextWriter
+// does, then calls take once and hands it the packets that take returns, so that they share
+// its body. It returns once they are written. take must not block, because the poll waits for
+// it, and may return no packets. Their Data must not change until WriteBatch returns; then
+// nothing reads it any more, whatever the result.
+//
+// The packets are written in order, with no packet of another writer between two of them.
+// Those that do not fit the write limit, which must not change meanwhile, go out with the
+// next FlushOut calls.
+//
+// WriteBatch returns the number n of packets written. When n is less than the number that
+// take returned, err is not nil: it is the error that the writer of the packet n would have
+// returned, and this call writes neither that packet nor a later one, with two exceptions. The
+// peer can have received a part of a body whose write failed. When the payload closes while a
+// body is being written, WriteBatch does not wait for the result, as the writer does not: the
+// packets of that body are not counted, and the peer can receive them. If take was not
+// called, n is 0 and err is the error of NextWriter.
+//
+// A packet that is invalid or larger than the write limit alone does not close the payload:
+// the packets before it are written, and the caller can go on with those after it. After
+// Pause, n and an error that is Temporary tell the caller which packets another connection
+// has to carry.
+func (p *Payload) WriteBatch(take func() []Packet) (n int, err error) {
+	f, err := p.getFlush()
+	if err != nil {
+		return 0, err
+	}
+	packets, unfit := p.encodable(p.call(f, take))
+	items := make([]*queued, len(packets))
+	for i, pkt := range packets {
+		items[i] = &queued{pkt: pkt, done: make(chan error, 1)}
+	}
+	if err := p.enqueue(f, items...); err != nil {
+		return 0, err
+	}
+	for n, item := range items {
+		stopped, err := p.wait(item, p.pauser.PausedTrigger())
+		if stopped {
+			if p.withdraw(items[n:]) {
+				return n, newOpError("payload", errPaused)
+			}
+			_, err = p.wait(item, nil) // a FlushOut after Resume has taken it
 		}
+		if err != nil {
+			p.release(items[n:])
+			return n, err
+		}
+	}
+	return len(items), unfit
+}
+
+// call returns what take returns. When take panics instead, it returns the ticket f, for which
+// the FlushOut would wait forever.
+func (p *Payload) call(f *flush, take func() []Packet) []Packet {
+	returned := false
+	defer func() {
+		if !returned {
+			_ = p.enqueue(f)
+		}
+	}()
+	packets := take()
+	returned = true
+	return packets
+}
+
+// encodable returns the packets before the first one that no body can carry, and the error of
+// that one.
+func (p *Payload) encodable(packets []Packet) ([]Packet, error) {
+	limit := int(p.writeLimit.Load())
+	for i := range packets {
+		if _, _, err := measure(packets[i:i+1], limit); errors.Is(err, ErrTooLarge) {
+			return packets[:i], newOpError("write", ErrTooLarge)
+		} else if err != nil {
+			return packets[:i], ErrInvalidPayload
+		}
+	}
+	return packets, nil
+}
+
+// withdraw removes items, the last ones of a batch, from the queue unless a FlushOut has taken
+// the first of them, and reports whether it did. Items queued together stay next to each other,
+// and a FlushOut takes from the front, so the others are there when the first one is.
+func (p *Payload) withdraw(items []*queued) bool {
+	if len(items) == 0 {
+		return false
+	}
+	p.queue.mu.Lock()
+	defer p.queue.mu.Unlock()
+	i := slices.Index(p.queue.items, items[0])
+	if i < 0 {
+		return false
+	}
+	p.queue.items = slices.Delete(p.queue.items, i, i+len(items))
+	return true
+}
+
+// release takes back the Data of items, the last ones of a batch: it withdraws those that are
+// still queued. The body of a packet that a FlushOut has taken is encoded before the queue is
+// unlocked, so nothing reads the Data of any of them afterwards.
+func (p *Payload) release(items []*queued) {
+	for len(items) > 0 && !p.withdraw(items) {
+		items = items[1:]
 	}
 }
 
@@ -350,10 +472,14 @@ func (p *Payload) addTicket(f *flush) {
 
 // take removes the longest prefix of the queue that fits the write limit and
 // returns it with its body. A first packet that cannot fit is dropped, its
-// writer gets the error and take returns a nil body.
+// writer gets the error and take returns a nil body, as it does for an empty queue. Nothing
+// reads the Data of the packets once take has returned.
 func (p *Payload) take() ([]*queued, []byte) {
 	p.queue.mu.Lock()
 	defer p.queue.mu.Unlock()
+	if len(p.queue.items) == 0 { // a batch took its packets back when the payload closed
+		return nil, nil
+	}
 
 	packets := make([]Packet, len(p.queue.items))
 	for i, item := range p.queue.items {
