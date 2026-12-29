@@ -1,0 +1,372 @@
+{
+  "instrument": {
+    "mode": "production",
+    "readonly": true,
+    "serverId": "server-1",
+    "auth": {
+      "type": "basic"
+    }
+  },
+  "statsInterval": 2000,
+  "steps": [
+    {
+      "step": "wrong password",
+      "sent": [
+        {
+          "type": "CONNECT",
+          "nsp": "/admin",
+          "data": {
+            "username": "admin",
+            "password": "wrong"
+          }
+        }
+      ],
+      "received": [
+        {
+          "type": "CONNECT_ERROR",
+          "nsp": "/admin",
+          "data": {
+            "message": "invalid credentials"
+          }
+        }
+      ]
+    },
+    {
+      "step": "wrong username",
+      "sent": [
+        {
+          "type": "CONNECT",
+          "nsp": "/admin",
+          "data": {
+            "username": "root",
+            "password": "changeit"
+          }
+        }
+      ],
+      "received": [
+        {
+          "type": "CONNECT_ERROR",
+          "nsp": "/admin",
+          "data": {
+            "message": "invalid credentials"
+          }
+        }
+      ]
+    },
+    {
+      "step": "no credentials",
+      "sent": [
+        {
+          "type": "CONNECT",
+          "nsp": "/admin",
+          "data": {}
+        }
+      ],
+      "received": [
+        {
+          "type": "CONNECT_ERROR",
+          "nsp": "/admin",
+          "data": {
+            "message": "invalid credentials"
+          }
+        }
+      ]
+    },
+    {
+      "step": "unknown session ID",
+      "sent": [
+        {
+          "type": "CONNECT",
+          "nsp": "/admin",
+          "data": {
+            "sessionId": "ffffffffffffffff"
+          }
+        }
+      ],
+      "received": [
+        {
+          "type": "CONNECT_ERROR",
+          "nsp": "/admin",
+          "data": {
+            "message": "invalid credentials"
+          }
+        }
+      ]
+    },
+    {
+      "step": "no stored session ID, as the UI sends after its first load",
+      "sent": [
+        {
+          "type": "CONNECT",
+          "nsp": "/admin",
+          "data": {
+            "sessionId": null
+          }
+        }
+      ],
+      "received": [
+        {
+          "type": "CONNECT_ERROR",
+          "nsp": "/admin",
+          "data": {
+            "message": "invalid credentials"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the right credentials after the failures",
+      "sent": [
+        {
+          "type": "CONNECT",
+          "nsp": "/admin",
+          "data": {
+            "username": "admin",
+            "password": "changeit"
+          }
+        }
+      ],
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "session",
+            "0123456789abcdef"
+          ]
+        },
+        {
+          "type": "CONNECT",
+          "nsp": "/admin",
+          "data": {
+            "sid": "sio-admin-----------"
+          }
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "config",
+            {
+              "supportedFeatures": [
+                "AGGREGATED_EVENTS"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "step": "end of the scenario",
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "server_stats",
+            {
+              "serverId": "server-1",
+              "hostname": "node-a",
+              "pid": 4242,
+              "uptime": 12.345678901,
+              "clientsCount": 1,
+              "pollingClientsCount": 0,
+              "aggregatedEvents": [
+                {
+                  "timestamp": 1767225601000,
+                  "type": "rawConnection",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225601000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225601000,
+                  "type": "bytesIn",
+                  "count": 47
+                },
+                {
+                  "timestamp": 1767225601000,
+                  "type": "packetsOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225601000,
+                  "type": "bytesOut",
+                  "count": 41
+                },
+                {
+                  "timestamp": 1767225601000,
+                  "type": "rawDisconnection",
+                  "subType": "transport close",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225602000,
+                  "type": "rawConnection",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225602000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225602000,
+                  "type": "bytesIn",
+                  "count": 49
+                },
+                {
+                  "timestamp": 1767225602000,
+                  "type": "packetsOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225602000,
+                  "type": "bytesOut",
+                  "count": 41
+                },
+                {
+                  "timestamp": 1767225602000,
+                  "type": "rawDisconnection",
+                  "subType": "transport close",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225603000,
+                  "type": "rawConnection",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225603000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225603000,
+                  "type": "bytesIn",
+                  "count": 10
+                },
+                {
+                  "timestamp": 1767225603000,
+                  "type": "packetsOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225603000,
+                  "type": "bytesOut",
+                  "count": 41
+                },
+                {
+                  "timestamp": 1767225603000,
+                  "type": "rawDisconnection",
+                  "subType": "transport close",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225604000,
+                  "type": "rawConnection",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225604000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225604000,
+                  "type": "bytesIn",
+                  "count": 40
+                },
+                {
+                  "timestamp": 1767225604000,
+                  "type": "packetsOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225604000,
+                  "type": "bytesOut",
+                  "count": 41
+                },
+                {
+                  "timestamp": 1767225604000,
+                  "type": "rawDisconnection",
+                  "subType": "transport close",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225605000,
+                  "type": "rawConnection",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225605000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225605000,
+                  "type": "bytesIn",
+                  "count": 26
+                },
+                {
+                  "timestamp": 1767225605000,
+                  "type": "packetsOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225605000,
+                  "type": "bytesOut",
+                  "count": 41
+                },
+                {
+                  "timestamp": 1767225605000,
+                  "type": "rawDisconnection",
+                  "subType": "transport close",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225606000,
+                  "type": "rawConnection",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225606000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225606000,
+                  "type": "bytesIn",
+                  "count": 50
+                },
+                {
+                  "timestamp": 1767225606000,
+                  "type": "packetsOut",
+                  "count": 3
+                },
+                {
+                  "timestamp": 1767225606000,
+                  "type": "bytesOut",
+                  "count": 138
+                }
+              ],
+              "namespaces": [
+                {
+                  "name": "/",
+                  "socketsCount": 0
+                },
+                {
+                  "name": "/admin",
+                  "socketsCount": 1
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
