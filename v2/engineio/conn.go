@@ -1,6 +1,7 @@
 package engineio
 
 import (
+	"context"
 	"io"
 	"net"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/session"
 )
 
 // Conn is connection by client session
@@ -63,4 +65,36 @@ type BatchWriter interface {
 	// are sent on the new transport, one after another, where a message of another goroutine can
 	// come between them, as between two NextWriter calls.
 	WriteBatch(take func() []payload.Packet) (n int, err error)
+}
+
+// HandshakeRequest is a copy of the HTTP request that opened a session: its URL, header,
+// Host, remote address and TLS state.
+type HandshakeRequest = session.HandshakeRequest
+
+// Lifecycle is an optional interface of a Conn, which the connections of Server implement.
+// It ties an owner of the connection, such as the Socket.IO server, to the request that
+// opened the session and to the reason of its end. Its methods may be called concurrently,
+// from ConnInitorFunc on.
+type Lifecycle interface {
+	// LifetimeContext returns a context with the values of the context of the handshake
+	// request, such as those of a middleware, and without its deadline and cancellation. It
+	// is the same on every call and after an upgrade. It is never cancelled, also not by the
+	// end of the session: the owner derives a cancellable context from it.
+	LifetimeContext() context.Context
+
+	// CloseReason returns the first cause of the end of the session, or "" while there is
+	// none: one of the CloseReason constants or the reason of CloseWithReason. It is set
+	// once Close has been called or NextReader has failed, never changes, and is the reason
+	// in the "engineio: session close" record. A failed write sets it too, before the
+	// session has closed.
+	CloseReason() string
+
+	// CloseWithReason closes the session as Close does, for reason. A cause that came first
+	// stays the reason. An empty reason is that of Close, "forced close".
+	CloseWithReason(reason string) error
+
+	// HandshakeRequest returns a copy of the request that opened the session, taken before
+	// Accept returns the session. An upgrade does not change it, while URL and RemoteHeader
+	// of the Conn follow the current transport. The caller must not modify what it refers to.
+	HandshakeRequest() HandshakeRequest
 }

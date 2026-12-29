@@ -26,6 +26,13 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   holds no lock that they need while it calls `LocalSockets`. Methods called after `Close`
   return and do not panic. The godoc of `AdapterFactory` states what a factory may return,
   that it runs concurrently, and which calls it must not make.
+- `engineio.Lifecycle` (stage 2.3), an optional interface that the connections of
+  `engineio.Server` implement. `LifetimeContext` has the values of the context of the request
+  that opened the session, without its deadline and cancellation, and is never cancelled;
+  `CloseReason` is the first cause of the end of the session; `CloseWithReason` closes the
+  session for a reason of the caller; `HandshakeRequest` is a copy of the opening request,
+  which an upgrade does not change, of the new type `engineio.HandshakeRequest` (URL, header,
+  Host, remote address, TLS state).
 - `RedactHandshake` has its body (roadmap 2.2): it drops the top-level `auth` member and the
   `authorization`, `cookie` and `proxy-authorization` members of `headers` (names compared
   without case) and keeps every other member byte for byte; nil yields nil and a value that

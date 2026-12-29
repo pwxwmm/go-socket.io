@@ -129,6 +129,8 @@ Additions only; nothing existing changed.
 | `engineio/hooks.go` | `CloseReason` | `type CloseReason string` with `CloseTransportClose`, `CloseTransportError`, `ClosePingTimeout`, `CloseForced`, `CloseServerShuttingDown`, `CloseParseError`; handshake results `HandshakeResultOK`, `HandshakeResultBadTransport`, `HandshakeResultChecker`, `HandshakeResultAccept`, `HandshakeResultNoHijacker`, `HandshakeResultInit`, `HandshakeResultTimeout`, `HandshakeResultClosed` |
 | `engineio/hooks.go` | `ChainHooks`, `LoggingHooks` | `ChainHooks(...*Hooks) *Hooks`; `LoggingHooks(*slog.Logger) *Hooks`; the skeleton returns nil |
 | `engineio/conn.go` | `BatchWriter` | optional interface of a `Conn`: `WriteBatch(take func() []payload.Packet) (n int, err error)` (2.1; one polling response for all the messages `take` returns, `errors.ErrUnsupported` on websocket) |
+| `engineio/conn.go` | `Lifecycle` | optional interface of a `Conn`, which the connections of `Server` implement: `LifetimeContext() context.Context`; `CloseReason() string`; `CloseWithReason(reason string) error`; `HandshakeRequest() HandshakeRequest` (2.3) |
+| `engineio/session/lifecycle.go` | `HandshakeRequest` | `{URL url.URL; Header http.Header; Host, RemoteAddr string; TLS *tls.ConnectionState}` (2.3), with the alias `engineio.HandshakeRequest` in `engineio/conn.go`; `Session` has the methods of `engineio.Lifecycle` |
 | `engineio/options.go` | `Options` fields | `Hooks *Hooks`; `PayloadPreviewBytes int` (0 to 256); `UpgradeTimeout time.Duration` (2.1; zero means 10 s, a negative value is rejected by `Normalize` and treated as zero by `NewServer`); `MaxPayload int` (2.1; a positive value replaces the transport limits on the server, zero keeps them, a negative value is rejected by `Normalize` and treated as zero by `NewServer`); `WriteTimeout time.Duration` (2.1; the same rule over the transports' `WriteTimeout`); `DisableCORS bool` (2.1; sets `DisableCORS` on the server's polling transport) |
 | `engineio/options.go` | `Options.Normalize` | `(Options) Normalize() (Options, error)`; rejects a preview limit outside 0..256 and a negative `UpgradeTimeout`, `MaxPayload` or `WriteTimeout` |
 | `engineio/transport/polling/transport.go` | `Transport` fields | `WriteTimeout time.Duration` (2.1; bounds a server response body write, zero means 10 s, a negative value means no bound); `DisableCORS bool` (2.1; no `Access-Control-*` header on any polling response) |
@@ -237,7 +239,6 @@ defined by the stage named; all are additions to the frozen declarations.
 | Payload preview redaction: the `engineio` redactor type and its `Options` field | 2.4E, with the Socket.IO supplier and `socketio.Options.PreviewExclude` in 2.4S |
 | Binding a codec to an event descriptor; constructors without handler reflection | 2.3S |
 | Lifecycle context of `Namespace` | 2.3S |
-| `engineio.Lifecycle`, the optional interface of `engineio.Conn` with the session context, the close reasons and the handshake request, and the type `HandshakeRequest`, declared in `engineio/session` with an alias in `engineio` ([ROADMAP 2.0](ROADMAP.md#20-generic-api-and-lifecycle-contract)) | 2.3S (S0E) |
 | `AckError`, the typed form of the acknowledgement error envelope ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *Typed ack errors*), and `ConnectError`, a rejection with `data` (*Identity and connect order*) | 2.3S (S2) |
 | The v1 continuity declarations of the root ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *v1 continuity*): `Namespace.OnConnect`, `Namespace.OnDisconnect`, `Namespace.OnError`, `Namespace.RoomLen`, `Namespace.Sockets`; `Socket.Context`, `Socket.Connected`, `Socket.Disconnect`, `Socket.Close`, `Socket.Handshake`, `Socket.RemoteHeader`, `Socket.RemoteAddr`, `Socket.LocalAddr`, `Socket.URL`, `Socket.To`, `Socket.Rooms`, `Socket.LeaveAll`; the type `Handshake`; `SetData` and `Data`; `Server.Count`; `Event.PlainAck` and `AckEvent.PlainAck` | 2.3S |
 | Delivery of a received `ServerSideEmit` to application handlers, and acknowledgements of server-side emits | 4b, additively, with 2.3S for the namespace side |
@@ -272,7 +273,7 @@ socketio (.)  ──> engineio ──> engineio/{frame,packet,payload,session,tr
      └──────────> parser ──> standard library only
 adapter/codec ──> parser, github.com/vmihailenco/msgpack/v5 (never socketio)
 internal/fixtures/{positive,externaladapter,clientstub} ──> socketio, parser
-internal/fixtures/positive ──> engineio, engineio/{frame,packet}
+internal/fixtures/positive ──> engineio, engineio/{client,frame,packet,payload,session,transport}
 logger ──> standard library only
 ```
 
@@ -306,7 +307,8 @@ Command: `make graph` (runs `go test -count=1 -run '^(TestPackageGraph|TestForbi
 
 `internal/fixtures/positive` (server and client registration, emit, ack, room
 broadcast, `Args2`, binary data, the creating call with `ctx` and an `AdapterFactory`
-taking `ctx`, both hook structs, hook chaining, option composition, `Server` as an `http.Handler`) must compile. Each directory of
+taking `ctx`, both hook structs, hook chaining, option composition, `Server` as an `http.Handler`,
+`engineio.Lifecycle`, `engineio.BatchWriter` and `client.SessionCloser`) must compile. Each directory of
 `testdata/negative` must fail with every fragment of its `diagnostic.txt` inside its
 `invalid.go`: wrong handler argument or return, ack request, result or return type,
 emitted or broadcast payload, `Args2` order, auth handler, client handler, adapter

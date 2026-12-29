@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -42,6 +43,10 @@ type Session struct {
 	log       atomic.Pointer[slog.Logger] // baseLog plus the current transport
 
 	context interface{}
+
+	// Set by setHandshake before the session is shared, and never changed.
+	lifetime  context.Context
+	handshake HandshakeRequest
 
 	upgradeLocker sync.RWMutex // guards conn, transport, closed, opened, the upgrade and heartbeat fields
 	closed        bool         // set by Close; a closed session is never upgraded
@@ -90,6 +95,7 @@ func init() {
 	}
 	internal.ReleaseUpgrade = func(s io.Closer) { s.(*Session).releaseUpgrade() }
 	internal.Closed = func(s io.Closer) bool { return s.(*Session).isClosed() }
+	internal.SetHandshake = func(s io.Closer, r *http.Request) { s.(*Session).setHandshake(r) }
 }
 
 // New creates a session over conn. log receives errors the session cannot

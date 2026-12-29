@@ -22,6 +22,7 @@ import (
 var (
 	_ http.Handler = (*Server)(nil)
 	_ BatchWriter  = (*session.Session)(nil) // what Accept returns
+	_ Lifecycle    = (*session.Session)(nil)
 )
 
 // protocolVersion is the only value of the EIO query parameter the server serves.
@@ -177,7 +178,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		reqSession, err = s.newSession(r.Context(), transportConn, reqTransport)
+		reqSession, err = s.newSession(r, transportConn, reqTransport)
 		if err != nil {
 			internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
 			s.reject(reqTransport, r.RemoteAddr, "init", err)
@@ -239,7 +240,7 @@ func (s *Server) Remove(sid string) {
 	s.sessions.Remove(sid)
 }
 
-func (s *Server) newSession(_ context.Context, conn transport.Conn, reqTransport string) (*session.Session, error) {
+func (s *Server) newSession(r *http.Request, conn transport.Conn, reqTransport string) (*session.Session, error) {
 	params := transport.ConnParameters{
 		PingInterval: s.pingInterval,
 		PingTimeout:  s.pingTimeout,
@@ -252,6 +253,7 @@ func (s *Server) newSession(_ context.Context, conn transport.Conn, reqTransport
 	if err != nil {
 		return nil, err
 	}
+	internal.SetHandshake(newSession, r)
 
 	// Register before the handshake: the client may send its next request
 	// with this sid as soon as it reads the OPEN packet.
