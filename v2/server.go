@@ -259,7 +259,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 		ses.close(reasonShutdown)
 	}
-	return errors.Join(err, s.finish(ctx))
+	return errors.Join(err, s.finish(), wait(ctx, &s.running))
 }
 
 // Close aborts immediately without draining: it ends every socket, closes transports
@@ -271,12 +271,11 @@ func (s *Server) Close() error {
 	for _, ses := range s.begin() {
 		ses.close(reasonShutdown)
 	}
-	return s.finish(nil)
+	return s.finish()
 }
 
-// finish closes the Engine.IO server and the adapters once. With a ctx it waits for the
-// goroutines of the sessions until ctx ends.
-func (s *Server) finish(ctx context.Context) error {
+// finish closes the Engine.IO server and the adapters once.
+func (s *Server) finish() error {
 	s.teardown.Do(func() {
 		errs := []error{s.engine.Close()}
 		s.mu.Lock()
@@ -292,10 +291,7 @@ func (s *Server) finish(ctx context.Context) error {
 		}
 		s.closeErr = errors.Join(errs...)
 	})
-	if ctx == nil {
-		return s.closeErr
-	}
-	return errors.Join(s.closeErr, wait(ctx, &s.running))
+	return s.closeErr
 }
 
 func wait(ctx context.Context, wg *sync.WaitGroup) error {

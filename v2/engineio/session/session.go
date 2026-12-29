@@ -700,7 +700,7 @@ func (s *Session) runUpgrade(t string, conn transport.Conn) error {
 	}
 	p.Pause()
 	if u, ok := old.(upgrader); ok && u.Closed() {
-		return // its reader delivers what it has received and ends the session
+		return errUpgradeClosed // its reader delivers what it has received and ends the session
 	}
 	if !s.switchTransport(t, conn) {
 		return errUpgradeClosed

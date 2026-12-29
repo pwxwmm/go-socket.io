@@ -5,10 +5,14 @@ The v2 module of go-socket.io, `github.com/sshaplygin/go-socket.io/v2`: a
 protocol v5 over Engine.IO protocol v4. Engine.IO is included as the `engineio`
 sub-package.
 
-**Status.** The v2 module is in development and has no runtime yet. Its root package
-declares the typed v2 API (signatures in [docs/API.md](../docs/API.md)); operations
-return `ErrNotImplemented`. The working v1 server and client are the module at the
-repository root, `github.com/sshaplygin/go-socket.io`: see the [v1 README](../README.md).
+**Status.** This branch holds a proof of concept of the v2 server: CONNECT with
+middleware, typed events, acknowledgements, binary data, rooms, broadcasts, disconnection
+and graceful shutdown, with traces through the separate module
+[contrib/otel](contrib/otel/otel.go). It is not ready for production, and there is no v2
+Go client; `HandleClient` returns `ErrNotImplemented`. A runnable server with Jaeger is in
+[_examples/observability](_examples/observability/README.md). The released v1 server and
+client are the module at the repository root, `github.com/sshaplygin/go-socket.io`: see the
+[v1 README](../README.md).
 
 This is a maintained fork of the archived `googollee/go-socket.io`. The plan for v2 is in
 [docs/ROADMAP.md](../docs/ROADMAP.md).
@@ -22,7 +26,7 @@ This is a maintained fork of the archived `googollee/go-socket.io`. The plan for
 | Server | Socket.IO protocol | Engine.IO protocol | JavaScript client |
 | --- | --- | --- | --- |
 | v1 (repository root) | v4 | v3 | `socket.io-client` 1.x and 2.x |
-| v2 (this module, in development, no runtime yet) | v5 | v4 | `socket.io-client` 3.x and 4.x |
+| v2 (this module, proof of concept) | v5 | v4 | `socket.io-client` 3.x and 4.x |
 
 Details and deviations: [docs/V2_PROTOCOL.md](../docs/V2_PROTOCOL.md).
 
