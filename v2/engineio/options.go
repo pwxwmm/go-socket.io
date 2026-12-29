@@ -53,6 +53,11 @@ type Options struct {
 	// header, whatever CheckOrigin returns. The websocket origin check is unchanged.
 	DisableCORS bool
 
+	// Transports are the transports of the server, in the order of upgrades. Empty means
+	// polling and websocket with the values of polling.Default and websocket.Default, except
+	// that websocket reads through a buffer of 4 KiB for each connection when
+	// websocket.Default has no ReadBufferSize. A websocket.Transport given here keeps its
+	// own, where zero means unbuffered.
 	Transports         []transport.Transport
 	SessionIDGenerator session.IDGenerator
 
@@ -151,14 +156,19 @@ func (c *Options) getUpgradeTimeout() time.Duration {
 	return internal.DefaultUpgradeTimeout
 }
 
+// defaultReadBufferSize is the ReadBufferSize of the websocket transport of a server without
+// Options.Transports. An unbuffered read takes at least two read calls for each frame.
+const defaultReadBufferSize = 4 << 10
+
 func (c *Options) getTransport() []transport.Transport {
 	if c != nil && len(c.Transports) != 0 {
 		return c.Transports
 	}
-	return []transport.Transport{
-		polling.Default,
-		websocket.Default,
+	ws := *websocket.Default
+	if ws.ReadBufferSize == 0 {
+		ws.ReadBufferSize = defaultReadBufferSize
 	}
+	return []transport.Transport{polling.Default, &ws}
 }
 
 func (c *Options) getSessionIDGenerator() session.IDGenerator {

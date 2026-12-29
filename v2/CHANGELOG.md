@@ -203,6 +203,13 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - The default of `Options.OutboundQueueGroups` is 1024 (was 64): everything emitted within
   one poll round trip has to fit into the queue. The queue itself does not exist yet: the
   server has no sessions.
+- A server without `engineio.Options.Transports` reads each websocket connection through a
+  buffer of 4 KiB (stage 2.3); before, it read unbuffered, which `websocket.Default` and a
+  zero `ReadBufferSize` of a transport in `Transports` still do. `BenchmarkWebsocketRead`
+  (`engineio/read_bench_test.go`; Go 1.26.0, darwin/arm64, Apple M1 Max, medians of 10 runs):
+  a message of 32 bytes over loopback TCP is written and read in 9.2 us instead of 10.7 us,
+  with 632 B and 5 allocations in both cases, and an idle session holds 9.2 KB of heap instead
+  of 5.0 KB, both ends of its connection included.
 - The module requires Go 1.26 (was 1.22), because `github.com/gobwas/ws` v1.5.0 declares it.
   That release fixes GO-2026-6940 (GHSA-4xr6-hc3h-f6jq): the `wsutil` readers allocated a
   buffer of the payload length that a peer declared in the frame header before reading the
