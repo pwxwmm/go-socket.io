@@ -196,7 +196,7 @@ into v2 fixtures. Engine.IO/parser packages remain buildable during runtime work
 The v2 application examples are built once migrated in 2.5D; Redis examples are
 covered by 4b.
 
-Implement the v2 generic API skeleton on Go 1.22 before runtime dispatch.
+Implement the v2 generic API skeleton on Go 1.26, the v2 minimum, before runtime dispatch.
 Positive compile fixtures cover server and client registration,
 emit, ack, room broadcast, `Args2`, binary data, and the creating call with `ctx` and an
 `AdapterFactory` taking `ctx` (2.2 *Readiness*); negative fixtures must reject a
@@ -225,6 +225,11 @@ Lifecycle contract, implemented in 2.1/2.3 and instrumented in 2.4:
   handshake context, preserving values but not the HTTP deadline/cancellation.
   Session close/server shutdown cancel it; namespace sockets derive cancellable
   children. Returning from polling/upgrade `ServeHTTP` must not cancel the session.
+  `engineio.Lifecycle`, an optional interface of `engineio.Conn` that the connections of
+  `engineio.Server` implement as they do `BatchWriter`, carries this to the root:
+  `LifetimeContext() context.Context` (the values, never cancelled; the root derives the
+  cancellable context), `CloseReason() string` (the first close cause, `""` while open) and
+  `CloseWithReason(reason string) error`.
 - One reader per Engine.IO session handles protocol control and ack completion
   independently of user handlers. That reader belongs to the Socket.IO layer (2.3S on
   the server, 2.3C in the client): it keeps calling `engineio.Conn.NextReader`, which
@@ -249,15 +254,20 @@ Lifecycle contract, implemented in 2.1/2.3 and instrumented in 2.4:
   pending acks, drains already queued outbound messages until the deadline, then
   closes transports and owned adapter workers. It is idempotent; `Close()` aborts
   immediately. A socket or session close requested by the application drains the
-  session's queued outbound messages within the session ping timeout; closes
-  started inside the library discard. A peer namespace DISCONNECT ends only
-  that socket and keeps the session queue.
+  session's queued outbound messages within the session ping timeout; session closes
+  started inside the library discard. A peer namespace DISCONNECT and a handler-queue
+  overflow end only that socket and keep the session queue. A CONNECT task that the end of
+  the server interrupts, and a CONNECT that arrives after it began, get no CONNECT_ERROR:
+  the Node client reconnects after a lost transport but not after a CONNECT_ERROR.
+  `Close()` ends every socket (its context is done and it is in no room) before it closes
+  the adapters, and returns after both. `Shutdown` called from a handler waits for that
+  handler, so it returns at its deadline; its godoc says so.
   The DoD below includes a disconnect-drain test; the v1 to v2 mapping is in 2.5.
   Application handlers must honor cancellation: Go cannot forcibly
   terminate them, and shutdown returns on its deadline even if one does not exit.
   Injected broker clients, loggers and OTel providers remain application-owned.
 
-DoD: compile fixtures pass on Go 1.22; runtime stages add tests for request-context
+DoD: compile fixtures pass on Go 1.26; runtime stages add tests for request-context
 independence, handler-initiated ack, ordering, concurrent close/ack/timeout, bounded
 queues, graceful/forced shutdown and an application close that drains within the ping
 timeout while a library close discards, all under `-race`. Include timeout of A, new
@@ -273,7 +283,7 @@ frozen declaration. API.md (*Frozen contract*) lists the result; this table owns
 | `Adapter`, `AdapterFactory`, `BroadcastOptions`, both hook structs | settled as declared (2.2, 2.4) | 2B consumers build on them; they match the roadmap text line for line | none |
 | `RemoteSocket` | settled: four fields as Node's `fetchSockets`; `Handshake` omits exactly `auth` and the `authorization`, `cookie` and `proxy-authorization` headers and keeps every other key, header, `url` and `query` as Node does (they may carry credentials); `Data` nil or valid JSON, no binary | a snapshot crosses node boundaries and reaches application code; Node's own snapshot carries the three headers and `auth`, so a decoding adapter drops them too. The rest is not redacted because it is Node's own data that applications read back, a value filter would guess, and dropping more keys later changes observable snapshots; the limit is documented in the godoc and API.md | producer API for `Data` (2.3S); shared helper `socketio.RedactHandshake` (declared by 2A, written by 2.2) and conformance case (2.2, 4b) |
 | `BroadcastFlags` | settled: `Local` only | volatile and compress need the queue and codec design, timeout belongs to broadcast acks, which the contract does not have; a new field is additive for keyed literals | later flags, additive |
-| `Options` | settled: field names, budget names and the defaults of 2.3 *Resource limits* | the names were fixed by 2.3 and the tests pin the defaults | none |
+| `Options` | settled: field names, budget names and the defaults of 2.3 *Resource limits* | the names were fixed by 2.3 and the tests pin the defaults; `OutboundQueueGroups` is 1024 because what one handler emits within a poll round trip has to fit (2.3 *Resource limits*) | none |
 | Payload preview redaction | moved out: the redactor type and `engineio.Options.PayloadRedactor` removed from the skeleton | the boundary hands unredacted packet bytes to a trusted component; its method set follows from the fire points and the Socket.IO classifier, which 2.4E and 2.4S own; `PayloadPreviewBytes` and `PacketInfo.Preview` stay because 2.4 names them | 2.4E, 2.4S |
 | Codec contract | settled minimum: `parser.Packet`, `Arguments`, `BinaryValue` and `ArgumentCodec[T]` as value forms; values passed to a callee are borrowed, returned values owned | 2.1 relies on no `parser` type (`engineio` never imports it); 2.3P and `adapter/codec` need the value forms and nothing else | stream encoder and decoder, placeholder validation (2.3P); descriptor binding (2.3S) |
 | `SocketID = Room` | settled: alias | every socket is in the room named by its ID; a defined type would need conversions in `To` and `Except` | none; it cannot be undone without a breaking change |
@@ -294,11 +304,10 @@ check fails on each of those shapes) and `go test -run
 '^(TestCompileContracts|TestInventory.*)$' .`, which compiles the
 positive fixtures and the negative fixtures with their recorded diagnostics, and checks that
 API.md lists every exported declaration with its declared result types. CI runs `make
-graph` and `make freeze` in the `lint` job and the fixtures in `go test ./...`, so `min-go`
-runs them on Go 1.22 with `GOTOOLCHAIN=local`. (Later note: since PR #137 this holds for a
-push to master; a pull request runs them as tests of the v2 root package, Go 1.22 included,
-when it selects that package, and otherwise in `lint-v2` and `make fixtures` of `gates-v2`
-when the change classifier sets `gates_v2`; see docs/API.md.)
+graph`, `make freeze` and the fixtures as tests of the v2 root package, on Go 1.26 with
+`GOTOOLCHAIN=local` in `min-go-v2` included, for a push to master and for a pull request
+that selects that package, and otherwise in `lint-v2` and `make fixtures` of `gates-v2`
+when the change classifier sets `gates_v2` (API.md, *Gate evidence*).
 
 ### 2.1 Engine.IO v4 and gobwas/ws
 
@@ -538,6 +547,10 @@ zero peers must not be confused with a proven empty cluster. `ServerSideEmit` ac
 publication without implying execution on peers. Order is per producer on a live
 connection, not global across nodes; disconnect gaps have no replay guarantee.
 `Close` releases adapter-owned subscriptions/workers, never injected broker clients.
+`AddAll`, `Del` and `DelAll` run under the lock of the socket, on the reader too: they
+neither block on I/O nor call `LocalSockets`. The server makes no call of its own after
+`Close`; a handler that outlives `Shutdown` may still broadcast or query, so every method
+returns after `Close`, with an error or a result, and never panics.
 Conformance tests cover these semantics and concurrent join/leave/broadcast.
 
 *Snapshots and flags.* `RemoteSocket` follows Node's `fetchSockets` entry (`ID`, `Rooms`,
@@ -689,8 +702,13 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   "..."}]`. This is ordinary Socket.IO ACK data, not a new protocol packet. Node
   callbacks use `(err, result)` (or multiple result arguments for `Args2`). Raw ack
   handlers can interoperate with other application conventions. Known public errors
-  have explicit codes; unexpected handler errors expose `internal_error` with a
-  generic message and log the original error. Unknown events without a raw handler
+  have explicit codes: `type AckError struct{ Code, Message string }`, whose pointer is an
+  error, is both sides of the envelope. A handler error that matches `*AckError` with
+  `errors.As` and has a non-empty `Code` is answered with its code and message, and
+  `EmitWithAck` returns the envelope it receives as an `*AckError`; the godoc says that a
+  handler returning the error of its own `EmitWithAck` with `%w` passes it on. Every other
+  handler error exposes `internal_error` with a
+  generic message and logs the original error. Unknown events without a raw handler
   and typed decode failures produce `unknown_event`/`invalid_payload` when an ack
   was requested; with or without an ack they reach the `OnError` handler (*v1 continuity*
   below) or, without one, the log; malformed protocol envelopes
@@ -700,7 +718,7 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   | --- | --- | --- |
   | `Event[T]` | absent | run handler; errors go to `OnError` or, without one, the log |
   | `Event[T]` | present | run handler; reply `[null]` on success or the typed error envelope; errors also go to `OnError` or the log |
-  | `AckEvent[T, R]` | absent | run handler, discard result; errors go to `OnError` or, without one, the log |
+  | `AckEvent[T, R]` | absent | run handler, discard result without encoding it; errors go to `OnError` or, without one, the log |
   | `AckEvent[T, R]` | present | run handler; reply using the typed ack convention above; errors also go to `OnError` or the log |
 
   Tests cover all four combinations with success/error, both Go/Node directions and
@@ -708,7 +726,7 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   descriptor returned by `PlainAck` (*v1 continuity*) replies to a successful handler in
   the plain v1 form instead.
 - **Resource limits.** `socketio.Options` implements separate count and byte budgets:
-  outbound queue 64 complete message groups / 8 MiB, handler queue 64 events / 8 MiB,
+  outbound queue 1024 complete message groups / 8 MiB, handler queue 64 events / 8 MiB,
   128 pending acks per socket, at most 64 binary attachments and 1 MiB reconstructed
   event size, with 10 s attachment assembly timeout. All are configurable; queued
   attachments count toward byte budgets. Per Engine.IO session, allow at most four
@@ -720,7 +738,16 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   Pending-ack saturation rejects the new
   emit with `ErrTooManyPendingAcks`; queue overflow closes the affected session (outbound)
   or namespace socket (handler queue), completes pending operations and reports the
-  reason once. Outbound limits apply across all namespaces sharing a transport.
+  reason once, however many senders meet the full queue. Outbound limits apply across all
+  namespaces sharing a transport.
+  A group counts until it is written, so everything emitted within one poll round trip has
+  to fit; Node has no limit here. With 1024 groups, bursts of 500 and of 1000 emits closed
+  0 of 20 sessions on polling and on websocket at round trips of 0, 20 and 100 ms, and
+  bursts of 1100 over polling closed 19 of 20 at 20 ms and 10 of 20 at 100 ms. The byte
+  budget is the memory bound. A packet that waits behind the CONNECT ack counts from its
+  submission, and a CONNECT task reserves the group of its answer when it starts, so an
+  accepted emit never overflows later. The DISCONNECT the server sends is queued past a
+  full queue: it is small, and there is at most one per CONNECT.
   The reader of 2.3S and 2.3C is the one reader of 2.0: it keeps calling
   `engineio.Conn.NextReader`, closes each reader before the next call, never runs user
   code inline and never blocks on a full handler queue; a full queue is an overflow
@@ -734,6 +761,33 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   `HandlerQueueBytes`, `MaxPendingAcks`, `MaxAttachments`, `MaxEventBytes`,
   `AttachmentTimeout`, `MaxConcurrentConnects` and `ConnectTimeout`, with `AckTimeout`
   above; G2 froze them.
+- **Disconnect reasons.** `OnDisconnect` and the 2.4 `Disconnect` hook get one of these;
+  2.4S adds the constants. The first cause wins.
+
+  | Reason | Cause |
+  | --- | --- |
+  | `transport close`, `transport error`, `ping timeout` | the Engine.IO session ended so |
+  | `parse error` | a malformed packet, an exceeded inbound limit or an expired `AttachmentTimeout` |
+  | `client namespace disconnect` | a DISCONNECT from the peer |
+  | `server namespace disconnect` | `Socket.Disconnect` and `Socket.Close`, as Node's `disconnect(false)` and `disconnect(true)` |
+  | `server shutting down` | `Server.Shutdown` and `Server.Close` |
+  | `write buffer full`, `handler queue full` | the overflow of that queue; the Engine.IO reason of a session closed by an overflow is `forced close` |
+
+- **Choices of the runtime** that the rules above leave open:
+
+  | Question | Decision | Reason |
+  | --- | --- | --- |
+  | `Join` and `Leave` in a middleware | recorded, applied with the ID room once the middleware passed, forgotten on a rejection | the socket stays in no room, and a middleware can place it, as in Node |
+  | `Disconnect` or `Close` in a middleware or `OnConnect` | rejects the CONNECT at once with the message of `ErrSocketClosed`; no `OnDisconnect`, no `OnError`; `Close` then closes the session | the client has to learn an outcome, and it has seen no CONNECT ack to disconnect from |
+  | when a namespace can be connected again | after the socket left the session, before its DISCONNECT or CONNECT_ERROR is queued; a task past its deadline keeps the namespace until its callback returned | a client that reacts to the packet at once is not refused as a duplicate |
+  | when the CONNECT slot is free | after the middleware, `OnConnect` and `OnError` of the task returned | all three are user code the slot bounds |
+  | `ConnectTimeout` expires in `OnConnect` | an `OnConnect` error: `OnError` gets the context's error once `OnConnect` returned | the application otherwise misses a rejection it caused |
+  | CONNECT packet that cannot be queued | the socket never opened: no `OnDisconnect`; the session closes as an overflow | `OnDisconnect` pairs with a queued ack |
+  | start of a queued event | decided under the socket's lock | an event cannot start after `Disconnect` returned |
+  | which handler runs | descriptors and `OnRaw` are looked up when the event starts, the three callbacks as in *Callbacks* | a handler may be registered on a live namespace |
+  | packet for a namespace without a socket | dropped with a DEBUG record; Node closes the session; S1a records the difference in V2_PROTOCOL | the packet may cross the server's own DISCONNECT |
+  | session that never sends CONNECT | kept while its heartbeat lives; Node closes it after its `connectTimeout` of 45 s; S1a records the difference in V2_PROTOCOL | no rule needs it, and a limit is an additive option |
+
 - `BenchmarkEventDispatch` (root) is added with the new model, so stage 2.4 has a real
   baseline.
 - Rewrite `Client` on the same generic API with websocket over `gobwas/ws`. This item delivers the v2 client; the v1 client is an independent implementation. Its names, callbacks and reconnection are fixed by *v1 continuity* below.
@@ -847,7 +901,7 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     later return of the middleware or `OnConnect` is ignored (its slot is held until it
     returns, *Resource limits*). A rejection, an expired `ConnectTimeout` or a session lost
     during the task cancels `s.Context()` and removes the socket from the adapter; a lost
-    session gets no CONNECT_ERROR.
+    session and the end of the server (2.0) get no CONNECT_ERROR.
   - *Adapter membership.* While the middleware runs, the socket is in no room: no broadcast
     selects it and `LocalSockets().Snapshot` reports it absent. Once the middleware has
     passed, it joins the room named by its ID before `OnConnect` runs, as a Node socket
@@ -1356,6 +1410,14 @@ context, typed events, `AckTimeout`). Tracing and metrics go through two hook st
 the root module with no external dependency; the OpenTelemetry bridge is the separate
 module `contrib/otel`. `LoggingHooks` produces the session and namespace boundary
 records described by the [v1 logger contract](../logger/logger.go).
+*Tests without a Go client.* 2D and 2.4 precede 2.3C. Their peers are the Engine.IO client
+(`engineio/client`) with `parser` packets, as in the runtime tests of S1a, and Node's
+`socket.io-client` 4 where a browser or its reconnection matters; "clients" in the logger
+gate are Engine.IO dialers. 2.3C adds the cases of the Go client to the same tests: its
+logger, its dial failures and its `OnError` levels.
+A handshake that the root refuses with 503 after `Shutdown` began has the hooks and the
+record of every other rejected handshake.
+
 Every hook must have an exercised fire point and a corresponding log
 record; the coverage test verifies both. The Engine.IO hook types are defined in
 `engineio/hooks.go`:
@@ -1410,14 +1472,6 @@ type Hooks struct {
     EventEnd        func(ctx context.Context, e EventInfo, r EventResult)
     Emit            func(ctx context.Context, e EmitInfo)
     MessageQueued   func(ctx context.Context, e EmitInfo)
-*Tests without a Go client.* 2D and 2.4 precede 2.3C. Their peers are the Engine.IO client
-(`engineio/client`) with `parser` packets, as in the runtime tests of S1a, and Node's
-`socket.io-client` 4 where a browser or its reconnection matters; "clients" in the logger
-gate are Engine.IO dialers. 2.3C adds the cases of the Go client to the same tests: its
-logger, its dial failures and its `OnError` levels.
-A handshake that the root refuses with 503 after `Shutdown` began has the hooks and the
-record of every other rejected handshake.
-
     EmitStart       func(ctx context.Context, e EmitInfo) context.Context
     EmitEnd         func(ctx context.Context, e EmitInfo, err error, rtt time.Duration)
     BroadcastStart  func(ctx context.Context, b BroadcastInfo) context.Context
