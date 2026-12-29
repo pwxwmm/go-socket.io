@@ -7,6 +7,7 @@ import (
 	"net/url"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 )
 
 // Conn is connection by client session
@@ -30,4 +31,26 @@ type Conn interface {
 	RemoteHeader() http.Header
 	SetContext(v interface{})
 	Context() interface{}
+}
+
+// BatchWriter is an optional interface of a Conn, which the connections of Server implement.
+// It lets one goroutine send all the messages it has queued in one polling response, where
+// NextWriter sends one message per poll.
+type BatchWriter interface {
+	// WriteBatch waits until the client polls, calls take once and sends the messages that
+	// take returns, in order and with no other message between them, in the response to that
+	// poll. It returns once they are written. take runs while the poll waits, so it must not
+	// block; it may return no messages. Every packet must be of type MESSAGE, and its Data
+	// must not change until WriteBatch returns.
+	//
+	// On a transport that sends each message on its own, as websocket does, WriteBatch
+	// returns errors.ErrUnsupported itself and does not call take; the caller then uses
+	// NextWriter. That does not change for the rest of the connection.
+	//
+	// It returns the number of messages written. When that is less than the number of
+	// messages taken, the error is the one that the writer of the first message not written
+	// would have returned, and WriteBatch sends none of the messages from that one on. An
+	// upgrade to another transport is no error: the messages that were not written before it
+	// are sent on the new transport.
+	WriteBatch(take func() []payload.Packet) (n int, err error)
 }

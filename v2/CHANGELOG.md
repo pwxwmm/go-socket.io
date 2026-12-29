@@ -98,6 +98,12 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `socket.io-parser` 4.2.7). Nothing in the root package calls it yet.
 - The official Engine.IO v4 test suite (25 tests, `socketio/socket.io` at `867e752`) runs
   against `engineio.Server` in CI (roadmap 2.1): `make conformance-deps conformance`.
+- `engineio.BatchWriter` (roadmap 2.1), an optional interface of `engineio.Conn` that the
+  server's connections implement: `WriteBatch` waits for a poll and sends all the messages the
+  caller has ready then in the one response, where `NextWriter` sends one message per poll. It
+  reports how many messages were written, moves the others to the new transport on an upgrade
+  and returns `errors.ErrUnsupported` on websocket. `session.Session` and `payload.Payload`
+  have the method; on a payload with a write limit a batch can take several bodies.
 - `payload.Payload.FlushOutContext`, a `FlushOut` that fails the payload when its context is
   cancelled and ends with a `NOOP` when the deadline of its context passes; `Payload.Fail`,
   `Payload.SetUpgrading`, `Payload.Closed` and `ErrOverlap`.

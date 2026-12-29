@@ -342,6 +342,63 @@ func (s *Session) NextWriter(typ frame.Type) (io.WriteCloser, error) {
 	return frameWriter{w, s}, nil
 }
 
+// batchWriter is a connection that writes several packets as one body, as polling does.
+type batchWriter interface {
+	WriteBatch(take func() []payload.Packet) (int, error)
+}
+
+// WriteBatch implements engineio.BatchWriter.
+func (s *Session) WriteBatch(take func() []payload.Packet) (n int, err error) {
+	var rest []payload.Packet // taken and not written
+	taken := false
+	for {
+		s.upgradeLocker.RLock()
+		conn := s.conn
+		s.upgradeLocker.RUnlock()
+
+		b, ok := conn.(batchWriter)
+		if !ok && !taken {
+			return n, errors.ErrUnsupported
+		}
+		if !ok { // an upgrade came between: conn writes the rest one after another
+			written, err := s.writeEach(rest)
+			return n + written, err
+		}
+		written, err := b.WriteBatch(func() []payload.Packet {
+			if !taken {
+				rest, taken = take(), true
+			}
+			return rest
+		})
+		n, rest = n+written, rest[written:]
+		if err == nil {
+			return n, nil
+		}
+		// See nextWriter: conn is paused, or was replaced after the pause.
+		if op, ok := err.(payload.Error); ok && op.Temporary() || s.replaced(conn) {
+			continue
+		}
+		return n, s.failWrite(err)
+	}
+}
+
+// writeEach writes packets one after another and returns how many it wrote.
+func (s *Session) writeEach(packets []payload.Packet) (int, error) {
+	for i, p := range packets {
+		w, err := s.nextWriter(p.Frame, p.Type)
+		if err == nil {
+			_, err = w.Write(p.Data)
+			if closeErr := w.Close(); err == nil {
+				err = closeErr
+			}
+		}
+		if err != nil {
+			return i, s.failWrite(err)
+		}
+	}
+	return len(packets), nil
+}
+
 // Upgrade moves the session to conn, a connection of the named transport, once the
 // client has sent the probe and UPGRADE on it within the upgrade window: the timeout
 // engineio.Server reserved the upgrade with, 10 s otherwise. The window starts now, so

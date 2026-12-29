@@ -393,6 +393,35 @@ peer against the WebSocket transport when its dependencies are installed.
   sessions as the suite and the Node server do: a poll that waits when the session ends gets
   a last `NOOP` or `CLOSE`, a later request code 1, and an overlapping or cancelled poll ends
   the session (V2_PROTOCOL).
+- **Batched sends over polling.** The `Close` of an Engine.IO writer returns once the poll
+  response with its packet is written, so one goroutine that writes N messages needs N polls;
+  the Node server sends its whole queue in one response. `engineio.BatchWriter` is an optional
+  interface of `engineio.Conn`, and the connections of `engineio.Server` implement it;
+  `NextWriter` and `Close` keep their meaning, and with it write errors, `WriteTimeout` and
+  backpressure. `WriteBatch(take)`:
+  - waits for a poll, calls `take` once and sends the messages it returns in the response to
+    that poll, in the order of `take` and with no other packet between them, so a binary group
+    (a message and its attachments) stays contiguous;
+  - on websocket returns `errors.ErrUnsupported` without calling `take`; the caller then writes
+    each message with `NextWriter`;
+  - returns the number n of messages written and, when a message was not written, the error
+    that a single writer of that message gets. The messages before n are written, those from n
+    on are not sent;
+  - treats an upgrade as no failure: the messages not written on polling go out on websocket,
+    one after another, and none is lost or sent twice. There a message of another goroutine can
+    come between two of them, as between two `NextWriter` calls, so a caller with binary groups
+    writes from one goroutine.
+
+  A payload with a write limit, the client's POSTs under the server's `maxPayload`, splits a
+  batch over several bodies in order and without another packet in between. A message that is
+  invalid or alone over the limit fails alone: the messages before it are written, the payload
+  stays open and the caller can go on after it. The Go client has no batch call. Acceptance,
+  `-race`: 100 mixed text and binary messages handed over to a waiting poll arrive in one
+  response, in order; a failed write, a cancelled and an overlapping poll, a passed deadline
+  and `Close` give a batch the error of a single writer and leave no goroutine; an upgrade
+  under continuous batches loses, repeats and reorders nothing, in a directed and a random
+  test; other writers never split a batch, also one over the write limit;
+  `BenchmarkPollingMessages` compares 100 `NextWriter` calls with one batch.
 - `BenchmarkIdleConnections` (10k websocket connections, RSS and goroutines) recorded
   in `CHANGELOG.md` before and after the swap (both recorded there, with the commands, from
   `engineio/idle_bench_test.go`).
