@@ -137,7 +137,12 @@ func TestInstanceLoggerUpgrade(t *testing.T) {
 				next.send(t, packet.UPGRADE)
 				<-done
 			})
-			require.Zero(t, <-paused, "the old connection is paused while the handler runs")
+			select { // the handler has run when the upgrade returns, or it never will
+			case n := <-paused:
+				require.Zero(t, n, "the old connection is paused while the handler runs")
+			default:
+				t.Fatal("no call of the handler: the window of the upgrade passed before the UPGRADE packet came")
+			}
 			require.Equal(t, map[bool]string{false: "websocket", true: "polling"}[blocks], s.Transport())
 			if blocks {
 				require.Zero(t, old.paused)
