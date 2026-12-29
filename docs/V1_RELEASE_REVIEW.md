@@ -2193,7 +2193,7 @@ changed to `done — #<PR>` after the merge.
 
 ### W38. API compatibility gate
 
-- **Status:** in progress — #181
+- **Status:** done — #181
 - **Priority:** after release (needs the v1 tag)
 - **Findings:** [API-11](#api-compatibility-findings)
 - **Depends on:** the release tag
@@ -3427,7 +3427,7 @@ changed to `done — #<PR>` after the merge.
 
 ### W80. Reopen a namespace from the Go client
 
-- **Status:** open
+- **Status:** done — #276
 - **Priority:** after release (deferred by the owner on 2026-11-15; the implementation is
   #276)
 - **Findings:** [API-15](#api-compatibility-findings), [API-23](#api-compatibility-findings),
@@ -3704,7 +3704,7 @@ changed to `done — #<PR>` after the merge.
 
 ### W91. Recover panics in the Go client's OnDisconnect and OnError
 
-- **Status:** open
+- **Status:** in progress — #336
 - **Priority:** after release
 - **Findings:** [C22](#correctness-and-security-findings)
 - **Depends on:** none
@@ -3723,7 +3723,7 @@ changed to `done — #<PR>` after the merge.
 
 ### W92. Give each polling client request its own header map
 
-- **Status:** open
+- **Status:** done — #303
 - **Priority:** after release
 - **Findings:** [C23](#correctness-and-security-findings)
 - **Depends on:** none
@@ -3742,7 +3742,7 @@ changed to `done — #<PR>` after the merge.
 
 ### W93. End a failed Go polling client and bound the websocket OPEN read
 
-- **Status:** open
+- **Status:** done — #304
 - **Priority:** after release
 - **Findings:** [C21](#correctness-and-security-findings)
 - **Depends on:** none
@@ -5384,7 +5384,7 @@ Every finding is listed under the dimension that reported it.
 | C19 | minor | — | `adapter/redis/subscription.go` (`dispatch`), `adapter/redis/requests.go` | Loss and recovery of the shared Redis subscription wrote no log record at any level while broadcasts published in the gap returned nil without being delivered, and the reconnect backoff restarted on the wrong event; after `Close` the request helpers logged WARN `redis adapter closed` (audits `U-6`, `R2-6`) | Log the loss at WARN and the recovery at INFO once per transition and failed attempts at DEBUG, document the gap, and log helper failures after `Close` at DEBUG (W81). Fixed by #277 (W81). |
 | C20 | minor | — | `server.go` (`Close`) | `Server.Close` called from a callback of the same server waits its ten-second bound for the caller's own connection and returns the timeout error; upstream `v1.7.0` returned at once (audits `R2-5`, `USER-5`) | The caller's connection cannot be identified, so the wait stays; state the rule and the `go server.Close()` pattern in the godoc and the migration notes (W86). Fixed by #282 (W86). |
 | C21 | minor | — | `engineio/transport/polling/connect.go` (`poll`, `servePost`), `engineio/client/dialer.go` | Go Engine.IO client: after a poll response fails to decode, the polling connection stays open with no poller and no write deadline, so a later `NextWriter` blocks forever; a websocket dial whose server never sends OPEN keeps blocking after `Client.Connect` timed out, one goroutine and one connection per attempt (audits `R2-3`, `R2-4`; issue #287) | Close the polling connection when `poll` or `servePost` exits on an error, and bound the OPEN read (W93). |
-| C22 | minor | — | `client/close.go`, `client/socket.go` (`detachSocket`), `client/io.go` (`serveError`), `client/connection_errors.go` | A panic in the Go client's `OnDisconnect` or `OnError` is not recovered and ends the process when the library calls the callback from its own goroutine; the client's other callbacks and every server callback recover (issue #269) | Recover these panics and report them as the client's other callback panics are reported (W91). |
+| C22 | minor | — | `client/close.go`, `client/socket.go` (`detachSocket`), `client/io.go` (`serveError`), `client/connection_errors.go` | A panic in the Go client's `OnDisconnect` or `OnError` is not recovered and ends the process when the library calls the callback from its own goroutine; the client's other callbacks and every server callback recover (issue #269) | Recover these panics and report them as the client's other callback panics are reported (W91). Fixed by #336 (W91). |
 | C23 | minor | — | `engineio/transport/polling/connect.go` (`servePost`, `serveGet`) | A Go polling client whose `http.Client` has a cookie jar races on one request `Header` map: `servePost` copies the stored request by value, and the jar's `AddCookie` writes the shared map while the pending GET reads it, which can end the process with `concurrent map iteration and map write` (issue #285). Without a jar nothing writes the map, and the client sends no `io` cookie, so cookie-based load-balancer affinity does not apply to it, as for engine.io-client under Node | Give each request its own header map, and state the cookie behaviour in the deployment section of the user guide (W92). |
 | C24 | minor | reproduced at `789eab64` (Go probe, three runs; socket.io 2.5.0); on `5ee06b23`, socket.io 2.5.0's frames and socket.io-client 2.5.0 against both servers, over websocket and polling (see [Release-readiness audit on 2026-11-14](#release-readiness-audit-on-2026-11-14)) | `close.go` (`claimControlDisconnect`), `socket.go` (`sendPayload`) | After `Disconnect()` is called inside `OnConnect`, later namespace, ID-room and room broadcasts and direct emits still reach the socket before its DISCONNECT (`0/n,`, `2/n,["after-all"]`, …, `1/n,`), so socket.io-client 2.5.0 delivers them. socket.io 2.5.0 leaves the rooms and the namespace at `disconnect()`, so no broadcast reaches the socket afterwards, and it writes a direct emit after DISCONNECT (`0/n,`, `1/n,`, `2/n,["after-emit"]`), where socket.io-client 2.5.0 has dropped the namespace and delivers nothing. Since #273 this also reaches sockets in no explicit room | Drop the non-lifecycle packets of a connecting socket once it is claimed for a disconnect, and list the dropped direct emit, which the reference writes after DISCONNECT, as a wire difference (W95). |
 | C25 | minor | reproduced at `789eab64` with miniredis (two independent probes); `adapter/redis` unchanged on `c8c0c1e4` except one comment | `adapter/redis/resources.go` (`remove`), `server.go` (`closeWithTimeout`) | During a Redis outage, `Close` of a namespace that is not the last of its factory waits for an UNSUBSCRIBE acknowledgement from the dead subscriber until `WithSubscribeTimeout` (10 s by default) and returns `context deadline exceeded`; `Server.Close` closes the adapters one after another and returns its ten-second timeout error with 0 connections open | Skip the acknowledgement wait while the subscription is down, since a replacement subscriber subscribes only to the remaining namespaces, or document the duration and the error (W94). |

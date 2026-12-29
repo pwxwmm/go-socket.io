@@ -3,6 +3,7 @@ package client
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"github.com/sshaplygin/go-socket.io/internal/event"
@@ -15,11 +16,44 @@ func (c *conn) reportOverflow(conn Conn) {
 	}
 	if nh := c.namespace(fmtNS(c.overflow.namespace)); nh != nil {
 		if f := nh.ErrorHandler(); f != nil {
-			f(conn, ErrWriteBufferFull)
+			c.callError(c.overflow.namespace, f, conn, ErrWriteBufferFull)
 			return
 		}
 	}
 	c.unhandled(c.overflow.namespace, ErrWriteBufferFull)
+}
+
+// notify delivers err of a callback on nc to the OnError of nh on this goroutine,
+// or logs it as unhandled.
+func (c *conn) notify(nh *namespaceHandler, nc *namespaceConn, err error) {
+	if f := nh.ErrorHandler(); f != nil {
+		c.callError(nc.namespace, f, nc, err)
+		return
+	}
+	c.unhandled(nc.namespace, err)
+}
+
+// callError calls f, the OnError of namespace nsp. A panic in f is recovered and logged
+// with its stack: no other callback could receive it.
+func (c *conn) callError(nsp string, f func(Conn, error), conn Conn, err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			panicked := event.NewPanicError(value)
+			c.log.Warn("socketio: error handler panic", nspAttr(nsp), "err", panicked, "stack", string(panicked.Stack))
+		}
+	}()
+	f(conn, err)
+}
+
+// callDisconnect calls f, the OnDisconnect of nh. A panic in f is recovered and reported
+// on this goroutine (see notify), because report drops an error once a close started.
+func (c *conn) callDisconnect(nh *namespaceHandler, f func(Conn, string), nc *namespaceConn, reason string) {
+	defer func() {
+		if value := recover(); value != nil {
+			c.notify(nh, nc, fmt.Errorf("disconnect callback: %w", event.NewPanicError(value)))
+		}
+	}()
+	f(nc, reason)
 }
 
 // unhandled logs err, which no OnError receives and which is not expected closure.

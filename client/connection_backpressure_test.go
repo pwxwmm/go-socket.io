@@ -501,6 +501,16 @@ func TestBackpressureOverflow(t *testing.T) {
 	})
 }
 
+// A panic in the OnError that receives the overflow does not stop the close.
+func TestBackpressureOverflowOnErrorPanic(t *testing.T) {
+	p := start(t, 'C', hooks{onError: func(Conn, error) { panic("boom") }})
+	p.stall(t, p.nc, 0)
+	flood(p.nc, defaultWriteBufferSize+1)
+	recv(t, p.fc.closed, "engine.io close on overflow")
+	p.overflowReported(t, "/")
+	p.disconnected(t, "/")
+}
+
 // An encode error in an already admitted packet is still reported to its
 // namespace when the peer disconnects that namespace before the write starts.
 func TestBackpressureReportForDisconnectedNamespace(t *testing.T) {

@@ -70,12 +70,13 @@ func (c *Client) Emit(event string, args ...interface{}) { c.manager.Emit(event,
 func (c *Client) OnConnect(f func(Conn) error) { c.manager.OnConnect(f) }
 
 // OnDisconnect sets the default namespace's disconnect callback; Socket.OnDisconnect
-// lists its reasons.
+// lists its reasons and states what a panic in f does.
 func (c *Client) OnDisconnect(f func(Conn, string)) { c.manager.OnDisconnect(f) }
 
 // OnError sets the default namespace's error callback. The end of the Engine.IO
 // session, by a disconnect, a transport failure, a ping timeout, a close or a
-// message-size limit, is not an error: OnDisconnect reports it.
+// message-size limit, is not an error: OnDisconnect reports it. A panic in f is
+// recovered and logged; see Socket.OnError.
 func (c *Client) OnError(f func(Conn, error)) { c.manager.OnError(f) }
 
 // OnEvent replaces the default namespace's handler for event, as Socket.OnEvent
