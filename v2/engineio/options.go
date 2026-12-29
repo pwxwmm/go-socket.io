@@ -41,7 +41,8 @@ type Options struct {
 	// body, of a websocket message, of the pong or close frame that answers the peer's
 	// and of the 101 response. An expired write closes
 	// the session with reason "transport error", except that of the answer to a polling
-	// POST and that of a poll response that holds only NOOPs. A shorter
+	// POST, that of a poll response that holds only NOOPs and that of the answer to a close
+	// frame, which has ended the session with "transport close". A shorter
 	// http.Server.WriteTimeout still bounds polling responses, as polling.Transport.WriteTimeout says. Zero keeps
 	// the transport values, 10 s by default, where a negative value disables the bound
 	// (Node's server has no write timeout); Normalize rejects a negative value and
@@ -53,6 +54,11 @@ type Options struct {
 	// header, whatever CheckOrigin returns. The websocket origin check is unchanged.
 	DisableCORS bool
 
+	// Transports are the transports of the server, in the order of upgrades. Empty means
+	// polling and websocket with the values of polling.Default and websocket.Default, except
+	// that websocket reads through a buffer of 4 KiB for each connection when
+	// websocket.Default has no ReadBufferSize. A websocket.Transport given here keeps its
+	// own, where zero means unbuffered.
 	Transports         []transport.Transport
 	SessionIDGenerator session.IDGenerator
 
@@ -151,14 +157,19 @@ func (c *Options) getUpgradeTimeout() time.Duration {
 	return internal.DefaultUpgradeTimeout
 }
 
+// defaultReadBufferSize is the ReadBufferSize of the websocket transport of a server without
+// Options.Transports. An unbuffered read takes at least two read calls for each frame.
+const defaultReadBufferSize = 4 << 10
+
 func (c *Options) getTransport() []transport.Transport {
 	if c != nil && len(c.Transports) != 0 {
 		return c.Transports
 	}
-	return []transport.Transport{
-		polling.Default,
-		websocket.Default,
+	ws := *websocket.Default
+	if ws.ReadBufferSize == 0 {
+		ws.ReadBufferSize = defaultReadBufferSize
 	}
+	return []transport.Transport{polling.Default, &ws}
 }
 
 func (c *Options) getSessionIDGenerator() session.IDGenerator {

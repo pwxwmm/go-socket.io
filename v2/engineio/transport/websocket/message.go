@@ -1,9 +1,11 @@
 package websocket
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,6 +50,11 @@ type messageConn struct {
 	// connection closed in that window; the socket close is left to closeWith and
 	// drainAndClose.
 	draining atomic.Bool
+	// peerClosed is set when the peer has ended the connection: the reader got a valid close
+	// frame, or found the connection lost, before this side closed it. It is set before the
+	// reader closes the connection, so that a writer that fails because of that close finds
+	// it set.
+	peerClosed atomic.Bool
 
 	total int64 // Data bytes declared across the current message's fragments.
 
@@ -82,9 +89,8 @@ func newMessageConn(raw net.Conn, source io.Reader, clientSide bool, maxBytes, w
 	c.reader = wsutil.NewReader(source, state)
 	c.reader.CheckUTF8 = true
 	c.reader.OnIntermediate = func(h ws.Header, body io.Reader) error {
-		// The handler of a close frame between fragments returns io.EOF when the input
-		// ends before the first byte of the announced payload. Passed on, io.EOF would end
-		// the message as if it were complete.
+		// An io.EOF passed on, whether from reading the payload or from writing the answer,
+		// would end the fragmented message as if it were complete.
 		if err := c.control(h, body); !errors.Is(err, io.EOF) {
 			return err
 		}
@@ -113,11 +119,11 @@ func (c *messageConn) readMessage() (ws.OpCode, []byte, error) {
 	for {
 		h, err := c.reader.NextFrame()
 		if err != nil {
-			return 0, nil, c.fail(err)
+			return 0, nil, c.failRead(err)
 		}
 		if h.OpCode.IsControl() {
 			if err := c.control(h, c.reader); err != nil {
-				return 0, nil, c.fail(err)
+				return 0, nil, c.failRead(err)
 			}
 			continue
 		}
@@ -127,7 +133,7 @@ func (c *messageConn) readMessage() (ws.OpCode, []byte, error) {
 		c.total = h.Length
 		body, err := io.ReadAll(c.reader)
 		if err != nil {
-			return 0, nil, c.fail(err)
+			return 0, nil, c.failRead(err)
 		}
 		return h.OpCode, body, nil
 	}
@@ -202,18 +208,40 @@ func earlier(a, b time.Time) time.Time {
 // control handles one control frame. A close frame is answered under the write
 // lock, which stays held until shutdown: a pending writer must not send data
 // after the close reply. writeTimeout bounds the answer, as it bounds a message.
+// The payload is read first, so that a failure after it is one of the answer.
 func (c *messageConn) control(h ws.Header, body io.Reader) error {
+	payload := make([]byte, h.Length) // at most 125 bytes, which the reader has checked
+	if _, err := io.ReadFull(body, payload); err != nil {
+		return err
+	}
+	if h.OpCode == ws.OpClose && validClose(payload) && !c.closed.Load() {
+		c.peerClosed.Store(true)
+	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if c.writeTimeout > 0 {
 		c.arm(time.Now().Add(c.writeTimeout))
 		defer c.arm(time.Time{})
 	}
-	if err := wsutil.ControlFrameHandler(c.raw, c.state)(h, body); err != nil {
+	if err := wsutil.ControlFrameHandler(c.raw, c.state)(h, bytes.NewReader(payload)); err != nil {
 		_ = c.Close()
 		return err
 	}
 	return nil
+}
+
+// validClose reports whether a close frame with payload obeys RFC 6455.
+func validClose(payload []byte) bool {
+	return len(payload) == 0 || ws.CheckCloseFrameData(ws.ParseCloseFrameData(payload)) == nil
+}
+
+// failRead is fail for a failed read. A read that fails on an open connection, other than by
+// a violation of the peer or at a deadline, has found the connection lost.
+func (c *messageConn) failRead(err error) error {
+	if !c.closed.Load() && closeStatus(err) == 0 && !errors.Is(err, os.ErrDeadlineExceeded) {
+		c.peerClosed.Store(true)
+	}
+	return c.fail(err)
 }
 
 // fail closes the connection because of err and returns err. A violation by the

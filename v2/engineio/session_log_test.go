@@ -1,6 +1,7 @@
 package engineio_test
 
 import (
+	"bytes"
 	"io"
 	"log/slog"
 	"net/http"
@@ -98,7 +99,7 @@ func TestSessionCloseRecord(t *testing.T) {
 			require.Equal(t, io.EOF, readAll(conn))
 			require.NoError(t, conn.Close())
 		}},
-		{"peer close", "W", "transport error", "", func(t *testing.T, f *logFixture) {
+		{"peer close", "W", "transport close", "", func(t *testing.T, f *logFixture) {
 			conn := f.accept(t)
 			require.NoError(t, f.cl.Close())
 			require.Error(t, readAll(conn))
@@ -116,7 +117,7 @@ func TestSessionCloseRecord(t *testing.T) {
 		// observable through the reason: each PING moves the deadline to pingInterval +
 		// pingTimeout from then, so the ping timeout of an unanswered PING ends the
 		// session before a deadline could turn a peer close into "ping timeout".
-		{"peer close after upgrade", "P", "transport error", "websocket", func(t *testing.T, f *logFixture) {
+		{"peer close after upgrade", "P", "transport close", "websocket", func(t *testing.T, f *logFixture) {
 			conn := f.accept(t)
 			f.upgrade(t, conn)
 			require.NoError(t, f.cl.Close())
@@ -146,6 +147,13 @@ func TestSessionCloseRecord(t *testing.T) {
 				})
 				require.ErrorIs(t, err, payload.ErrInvalidPayload)
 				require.Equal(t, 1, n)
+			} else { // only websocket returns these errors
+				w, err = conn.NextWriter(frame.String)
+				require.NoError(t, err)
+				_, _ = w.Write(bytes.Repeat([]byte("a"), 1<<20+1)) // the limit is 1 MiB
+				require.ErrorIs(t, w.Close(), websocket.ErrTooLarge)
+				_, err = conn.NextWriter(frame.Type(9))
+				require.ErrorIs(t, err, transport.ErrInvalidFrame)
 			}
 			w, err = conn.NextWriter(frame.String) // the session is open
 			require.NoError(t, err)

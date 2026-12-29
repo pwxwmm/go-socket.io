@@ -2,15 +2,22 @@ package positive
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"time"
 
 	sio "github.com/sshaplygin/go-socket.io/v2"
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/client"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/session"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/internal/fixtures/externaladapter"
 )
 
@@ -61,3 +68,39 @@ func ComposeContracts(l *slog.Logger) sio.Options {
 		Engine: engineio.Options{Logger: l, Hooks: engineio.ChainHooks(EngineHooks, engineio.LoggingHooks(l)), PayloadPreviewBytes: 128},
 	}
 }
+
+// Lifecycle covers the optional interfaces of an engineio.Conn.
+func Lifecycle(c engineio.Conn) error {
+	l, ok := c.(engineio.Lifecycle)
+	if !ok {
+		return c.Close()
+	}
+	assertType[context.Context](l.LifetimeContext())
+	opened := l.HandshakeRequest()
+	assertType[engineio.HandshakeRequest](opened)
+	assertType[session.HandshakeRequest](opened) // the same type
+	assertType[url.URL](opened.URL)
+	assertType[http.Header](opened.Header)
+	assertType[*tls.ConnectionState](opened.TLS)
+	assertType[[2]string]([2]string{opened.Host, opened.RemoteAddr})
+	if w, ok := c.(engineio.BatchWriter); ok {
+		n, err := w.WriteBatch(func() []payload.Packet {
+			return []payload.Packet{{Frame: frame.String, Type: packet.MESSAGE, Data: []byte("2[]")}}
+		})
+		assertType[int](n)
+		if err != nil && !errors.Is(err, errors.ErrUnsupported) {
+			return err
+		}
+	}
+	if l.CloseReason() != "" {
+		return nil
+	}
+	return l.CloseWithReason(string(engineio.CloseParseError))
+}
+
+// sessionCloser is a client connection that tells the server when the session ends.
+type sessionCloser struct{ transport.Conn }
+
+func (sessionCloser) CloseSession() error { return nil }
+
+var _ client.SessionCloser = sessionCloser{}

@@ -100,12 +100,17 @@ func engineGoroutines(skip map[string]string) map[string]string {
 	return gs
 }
 
-func newGuardFixture(t *testing.T, opts *engineio.Options) *guardFixture {
+// newGuardFixture serves the server through the middlewares of wrap.
+func newGuardFixture(t *testing.T, opts *engineio.Options, wrap ...func(http.Handler) http.Handler) *guardFixture {
 	before := engineGoroutines(nil)
 	f := &guardFixture{rec: logtest.NewRecorder()}
 	opts.Logger = slog.New(f.rec)
 	f.srv = engineio.NewServer(opts)
-	ts := httptest.NewUnstartedServer(f.srv)
+	var h http.Handler = f.srv
+	for _, w := range wrap {
+		h = w(h)
+	}
+	ts := httptest.NewUnstartedServer(h)
 	ln := &trackingListener{Listener: ts.Listener}
 	ts.Listener = splitwrite.Listener(ln) // a stalled peer blocks a large write on Windows too
 	ts.Start()

@@ -292,6 +292,32 @@ func TestCloseFrameCutBetweenFragments(t *testing.T) {
 	}
 }
 
+// eofConn fails every write with io.EOF, as an SSH channel does once it is closed.
+type eofConn struct{ sourceConn }
+
+func (eofConn) Write([]byte) (int, error) { return 0, io.EOF }
+
+// TestControlFailsBetweenFragments: a control frame between the fragments of a message whose
+// answer cannot be written, also with io.EOF, fails the read. The fragments read so far are not
+// a complete message.
+func TestControlFailsBetweenFragments(t *testing.T) {
+	controls := map[string]ws.Frame{"ping": ws.NewPingFrame([]byte("p")), "empty ping": ws.NewPingFrame(nil), "close": ws.NewCloseFrame(nil)}
+	for name, control := range controls {
+		for _, clientSide := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/clientSide=%v", name, clientSide), func(t *testing.T) {
+				in := peerFrames(!clientSide, ws.NewFrame(ws.OpText, false, []byte("4hello ")), control, ws.NewFrame(ws.OpContinuation, true, []byte("world")))
+				c, err := newMessageConn(eofConn{sourceConn{src: bytes.NewReader(in)}}, nil, clientSide, 64, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, body, err := c.readMessage(); body != nil || !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Fatalf("readMessage = %q, %v; want no message and io.ErrUnexpectedEOF", body, err)
+				}
+			})
+		}
+	}
+}
+
 func TestConcurrentWriters(t *testing.T) {
 	server, peer := connectionPair(t, 100)
 	client, err := newMessageConn(peer, nil, true, 100, 0)

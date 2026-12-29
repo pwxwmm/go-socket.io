@@ -1,10 +1,10 @@
 package engineio
 
 import (
-	"context"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"sync"
 	"testing"
@@ -55,7 +55,7 @@ func TestNewSessionRegistersBeforeHandshake(t *testing.T) {
 	s := NewServer(nil)
 	conn := newBlockingConn()
 
-	ses, err := s.newSession(context.Background(), conn, "polling")
+	ses, err := s.newSession(httptest.NewRequest(http.MethodGet, "/", nil), conn, "polling")
 	require.NoError(t, err)
 
 	_, ok := s.sessions.Get(ses.ID())

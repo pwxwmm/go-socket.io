@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -34,6 +35,11 @@ type upgrader interface {
 	Closed() bool
 }
 
+// peerCloser is a connection, websocket, that knows that its peer has ended it.
+type peerCloser interface {
+	PeerClosed() bool
+}
+
 type Session struct {
 	conn      transport.Conn
 	params    transport.ConnParameters
@@ -42,6 +48,10 @@ type Session struct {
 	log       atomic.Pointer[slog.Logger] // baseLog plus the current transport
 
 	context interface{}
+
+	// Set by setHandshake before the session is shared, and never changed.
+	lifetime  context.Context
+	handshake HandshakeRequest
 
 	upgradeLocker sync.RWMutex // guards conn, transport, closed, opened, the upgrade and heartbeat fields
 	closed        bool         // set by Close; a closed session is never upgraded
@@ -90,6 +100,7 @@ func init() {
 	}
 	internal.ReleaseUpgrade = func(s io.Closer) { s.(*Session).releaseUpgrade() }
 	internal.Closed = func(s io.Closer) bool { return s.(*Session).isClosed() }
+	internal.SetHandshake = func(s io.Closer, r *http.Request) { s.(*Session).setHandshake(r) }
 }
 
 // New creates a session over conn. log receives errors the session cannot
@@ -180,23 +191,36 @@ func (s *Session) observe(reason string, err error) {
 	s.cause.CompareAndSwap(nil, &closeCause{reason, err})
 }
 
+// lost observes the end of the connection by err: "transport close" when its peer has ended
+// it, "transport error" otherwise.
+func (s *Session) lost(err error) {
+	s.upgradeLocker.RLock()
+	conn := s.conn
+	s.upgradeLocker.RUnlock()
+	if c, ok := conn.(peerCloser); ok && c.PeerClosed() {
+		s.observe(reasonTransportClose, nil)
+		return
+	}
+	s.observe(reasonTransportError, err)
+}
+
 // fail observes a non-nil err of a transport read as "ping timeout" once the read
-// deadline of setDeadline has passed, as "transport error" before, and returns it.
+// deadline of setDeadline has passed, as lost does before, and returns it.
 func (s *Session) fail(err error) error {
 	if err != nil && time.Now().UnixNano() >= s.deadline.Load() {
 		s.observe(reasonPingTimeout, nil)
 	} else if err != nil {
-		s.observe(reasonTransportError, err)
+		s.lost(err)
 	}
 	return err
 }
 
-// failWrite observes a non-nil err of a transport write as "transport error", which an
-// expired WriteTimeout of the transport is, and returns it. The error of a message that the
-// transport rejects is not observed, because the session goes on.
+// failWrite observes a non-nil err of a transport write as lost does, which makes an expired
+// WriteTimeout of the transport a "transport error", and returns it. The error of a message
+// that the transport rejects is not observed, because the session goes on.
 func (s *Session) failWrite(err error) error {
 	if err != nil && !s.rejected(err) {
-		s.observe(reasonTransportError, err)
+		s.lost(err)
 	}
 	return err
 }
@@ -443,32 +467,10 @@ func (s *Session) Upgrade(transport string, conn transport.Conn) {
 }
 
 func (s *Session) InitSession() error {
-	w, err := s.nextWriter(frame.String, packet.OPEN)
-	if err != nil {
+	if err := s.failWrite(s.writeOpen()); err != nil {
 		if closeErr := s.Close(); closeErr != nil {
 			s.logger().Debug("engineio: session close failed", "err", closeErr)
 		}
-
-		return err
-	}
-
-	if _, err := s.params.WriteTo(w); err != nil {
-		if closeErr := w.Close(); closeErr != nil {
-			s.logger().Debug("engineio: close writer failed", "err", closeErr)
-		}
-
-		if closeErr := s.Close(); closeErr != nil {
-			s.logger().Debug("engineio: session close failed", "err", closeErr)
-		}
-
-		return err
-	}
-
-	if err := w.Close(); err != nil {
-		if closeErr := s.Close(); closeErr != nil {
-			s.logger().Debug("engineio: session close failed", "err", closeErr)
-		}
-
 		return err
 	}
 
@@ -482,6 +484,21 @@ func (s *Session) InitSession() error {
 		s.pingTimer = time.AfterFunc(s.params.PingInterval, s.ping)
 	}
 	return nil
+}
+
+// writeOpen writes the OPEN packet.
+func (s *Session) writeOpen() error {
+	w, err := s.nextWriter(frame.String, packet.OPEN)
+	if err != nil {
+		return err
+	}
+	if _, err := s.params.WriteTo(w); err != nil {
+		if closeErr := w.Close(); closeErr != nil {
+			s.logger().Debug("engineio: close writer failed", "err", closeErr)
+		}
+		return err
+	}
+	return w.Close()
 }
 
 // ping sends a PING and arms the timer that closes the session unless a PONG
@@ -757,7 +774,7 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 	}
 
 	if err := s.setDeadline(); err != nil { // the read deadline now applies to conn
-		s.observe(reasonTransportError, err)
+		s.lost(err)
 		_ = s.Close()
 	}
 

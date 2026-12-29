@@ -26,6 +26,13 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   holds no lock that they need while it calls `LocalSockets`. Methods called after `Close`
   return and do not panic. The godoc of `AdapterFactory` states what a factory may return,
   that it runs concurrently, and which calls it must not make.
+- `engineio.Lifecycle` (stage 2.3), an optional interface that the connections of
+  `engineio.Server` implement. `LifetimeContext` has the values of the context of the request
+  that opened the session, without its deadline and cancellation, and is never cancelled;
+  `CloseReason` is the first cause of the end of the session; `CloseWithReason` closes the
+  session for a reason of the caller; `HandshakeRequest` is a copy of the opening request,
+  which an upgrade does not change, of the new type `engineio.HandshakeRequest` (URL, header,
+  Host, remote address, TLS state).
 - `RedactHandshake` has its body (roadmap 2.2): it drops the top-level `auth` member and the
   `authorization`, `cookie` and `proxy-authorization` members of `headers` (names compared
   without case) and keeps every other member byte for byte; nil yields nil and a value that
@@ -196,6 +203,18 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - The default of `Options.OutboundQueueGroups` is 1024 (was 64): everything emitted within
   one poll round trip has to fit into the queue. The queue itself does not exist yet: the
   server has no sessions.
+- A server without `engineio.Options.Transports` reads each websocket connection through a
+  buffer of 4 KiB (stage 2.3); before, it read unbuffered, which `websocket.Default` and a
+  zero `ReadBufferSize` of a transport in `Transports` still do. `BenchmarkWebsocketRead`
+  (`engineio/read_bench_test.go`; Go 1.26.0, darwin/arm64, Apple M1 Max, medians of 10 runs):
+  a message of 32 bytes over loopback TCP is written and read in 9.2 us instead of 10.7 us,
+  with 632 B and 5 allocations in both cases, and an idle session holds 9.2 KB of heap instead
+  of 5.0 KB, both ends of its connection included.
+- A websocket client that sends a close frame, or whose connection is found closed or lost by
+  a read, ends the session with reason `transport close`, as on the Node server (stage 2.3);
+  before, with `transport error`. The close record then has no `err`. A failed or expired
+  write that comes first and a violation by the peer still give `transport error`;
+  [V2_PROTOCOL.md](../docs/V2_PROTOCOL.md) has the rule.
 - The module requires Go 1.26 (was 1.22), because `github.com/gobwas/ws` v1.5.0 declares it.
   That release fixes GO-2026-6940 (GHSA-4xr6-hc3h-f6jq): the `wsutil` readers allocated a
   buffer of the payload length that a peer declared in the frame header before reading the
@@ -333,7 +352,8 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   Before, a peer that stopped reading held a write until the heartbeat deadline (`pingInterval
   + pingTimeout`, 80 s by default), and a polling response body had no deadline. An expired
   write of a websocket message or frame, or of a poll response, closes the session with reason
-  `transport error`; an expired write of the `ok` that answers a POST is only logged, and the
+  `transport error`, except that of the answer to a close frame, whose reason is
+  `transport close`; an expired write of the `ok` that answers a POST is only logged, and the
   session continues. A failed write of a poll response that holds only `NOOP` does not end the
   session either. A shorter `http.Server.WriteTimeout` still bounds polling responses: the
   transport never extends the deadline net/http sets.

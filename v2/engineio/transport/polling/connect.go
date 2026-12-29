@@ -82,9 +82,9 @@ func (c *clientConn) Close() error {
 // client does; without it a server that has no poll waiting would notice only at its ping
 // timeout. The CLOSE follows the packets whose writers have returned. CloseSession waits for
 // it up to closeTimeout, then aborts the requests in flight. It sends no CLOSE before the
-// OPEN packet, after Close, or when a request has failed, the POST in flight included: with a
-// transport error, a status other than 200 or a wrong content type. A poll response that
-// cannot be used is no such failure: see endUnusable.
+// OPEN packet, after Close, when a request had failed before it, or when the POST in flight
+// fails: with a transport error, a status other than 200 or, for a poll, a wrong content
+// type. A poll response that cannot be used is no such failure: see endUnusable.
 func (c *clientConn) CloseSession() error {
 	c.endSession.Do(func() {
 		c.dropping.Lock()

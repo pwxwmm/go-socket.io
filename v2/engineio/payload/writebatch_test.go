@@ -277,9 +277,12 @@ func TestWriteBatchTakesOnce(t *testing.T) {
 }
 
 // TestWriteBatchTakePanics: a take that panics or ends its goroutine gives the poll back, which
-// goes on to serve other writers.
+// goes on to serve other writers. The panic reaches the caller, and WriteBatch does not return.
 func TestWriteBatchTakePanics(t *testing.T) {
-	for name, end := range map[string]func(){"panic": func() { panic("boom") }, "goexit": runtime.Goexit} {
+	for name, tc := range map[string]struct {
+		end  func()
+		want any // what the caller of WriteBatch recovers
+	}{"panic": {func() { panic("boom") }, "boom"}, "goexit": {runtime.Goexit, nil}} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := New(0, 0)
@@ -290,9 +293,10 @@ func TestWriteBatchTakePanics(t *testing.T) {
 				recovered := make(chan any, 1)
 				go func() {
 					defer func() { recovered <- recover() }()
-					_, _ = p.WriteBatch(func() []Packet { end(); return nil })
+					_, _ = p.WriteBatch(func() []Packet { tc.end(); return nil })
+					recovered <- "WriteBatch returned"
 				}()
-				<-recovered
+				require.Equal(t, tc.want, <-recovered)
 				written := writeAsync(p, frame.String, "a")
 				synctest.Wait()
 				require.Equal(t, "4a", body.String())

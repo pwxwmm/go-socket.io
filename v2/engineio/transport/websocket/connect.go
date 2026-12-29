@@ -148,6 +148,10 @@ func (c *conn) SetWriteDeadline(t time.Time) error {
 // goroutine owns nothing and must not stay blocked for the life of the session.
 func (c *conn) ServeHTTP(http.ResponseWriter, *http.Request) {}
 
+// PeerClosed reports whether the peer has ended the connection, with a close frame or by
+// closing or losing the TCP connection, rather than this side or an error of the peer.
+func (c *conn) PeerClosed() bool { return c.mc.peerClosed.Load() }
+
 // Close closes the connection. Only the first call closes the underlying
 // connection and reports its error; later calls report the same result.
 func (c *conn) Close() error {
