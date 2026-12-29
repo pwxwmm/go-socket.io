@@ -471,8 +471,9 @@ func TestFlushOutContextDeadline(t *testing.T) {
 }
 
 // TestEndKeepsReceivedBody: a body received in full before the payload fails is read before
-// the failure, and its FeedIn returns nil. Close, also after a failure, drops the packets that
-// the reader has not started, and FeedIn returns the error that ended the payload.
+// the failure, and its FeedIn returns nil. Close, also after a failure, drops a body that the
+// reader has not started, releases a reader that finishes its body and makes FeedIn return the
+// error that ended the payload.
 func TestEndKeepsReceivedBody(t *testing.T) {
 	failure := errors.New("poll lost")
 	for _, tc := range []struct {
@@ -523,6 +524,24 @@ func TestEndKeepsReceivedBody(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestCloseReleasesReader: a reader that finishes the last packet of its body after Close does
+// not wait for the FeedIn, which has returned.
+func TestCloseReleasesReader(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := New(0, 0)
+		require.NoError(t, p.SetReadDeadline(time.Now().Add(time.Minute)))
+		fed := make(chan error, 1)
+		go func() { fed <- p.FeedIn(strings.NewReader("4a")) }()
+		_, _, r, err := p.NextReader()
+		require.NoError(t, err)
+		require.NoError(t, p.Close())
+		require.ErrorIs(t, <-fed, io.EOF)
+		start := time.Now()
+		require.ErrorIs(t, r.Close(), io.EOF)
+		require.Zero(t, time.Since(start))
+	})
 }
 
 // TestCollectClosed: a payload that closed while a writer held a ticket sends nothing more,

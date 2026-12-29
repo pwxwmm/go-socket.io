@@ -497,6 +497,29 @@ func TestUpgradeAfterCancelledPoll(t *testing.T) {
 	require.NoError(t, r.Close())
 }
 
+// TestCancelledPollAfterFailedUpgrade: once an upgrade has failed, a cancelled poll ends the
+// session again.
+func TestCancelledPollAfterFailedUpgrade(t *testing.T) {
+	f := newGuardFixture(t, &engineio.Options{})
+	conn := f.openPolling(t)
+	ws, err := f.dial(t, conn.ID(), nil)
+	require.NoError(t, err)
+	sendProbe(t, ws)
+	require.NoError(t, ws.Close())
+	require.Eventually(t, func() bool { // the reservation is returned when the upgrade has ended
+		_, err := f.dial(t, conn.ID(), nil)
+		return err == nil
+	}, 5*time.Second, 5*time.Millisecond)
+
+	for status := http.StatusOK; status == http.StatusOK; { // a NOOP of the upgrade may answer first
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+		status = <-f.request(ctx, http.MethodGet, conn.ID(), "")
+		cancel()
+	}
+	_, _, err = conn.NextReader()
+	require.ErrorContains(t, err, "poll connection closed prematurely")
+}
+
 // TestUpgradeAfterPollFailure: an overlapping poll ends the session also when UPGRADE arrives
 // before the application has read all that the client sent: it reads the rest, then the
 // failure, and the session does not move to the websocket.
@@ -510,10 +533,25 @@ func TestUpgradeAfterPollFailure(t *testing.T) {
 
 	ws, err := f.dial(t, conn.ID(), nil)
 	require.NoError(t, err)
+	writer := make(chan io.WriteCloser, 1)
+	go func() {
+		defer close(writer)
+		if w, err := conn.NextWriter(frame.String); err == nil {
+			writer <- w
+		}
+	}()
 	sendProbe(t, ws)
-	waiting := request(http.MethodGet, "")
-	w, err := conn.NextWriter(frame.String) // keeps that poll waiting
-	require.NoError(t, err)
+	var waiting <-chan int
+	var w io.WriteCloser // keeps the poll waiting
+	for w == nil {
+		waiting = request(http.MethodGet, "")
+		select {
+		case w = <-writer:
+			require.NotNil(t, w)
+		case status := <-waiting: // a NOOP of the upgrade answered it first
+			require.Equal(t, http.StatusOK, status)
+		}
+	}
 	require.Equal(t, http.StatusBadRequest, <-request(http.MethodGet, ""))
 	require.Equal(t, http.StatusOK, <-waiting)
 	require.ErrorContains(t, w.Close(), "overlap from client")
