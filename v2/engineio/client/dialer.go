@@ -56,7 +56,7 @@ var errInvalidURL = errors.New("invalid URL")
 
 // Dial returns a connection which dials to url with requestHeader.
 func (d *Dialer) Dial(urlStr string, requestHeader http.Header) (engineio.Conn, error) {
-	log := logger.Wrap(d.Logger)
+	log := internal.ClientLogger(logger.Wrap(d.Logger))
 	u, err := url.Parse(urlStr)
 	if err != nil {
 		log.Debug("engineio: parse url failed", "err", errInvalidURL)
@@ -182,6 +182,6 @@ func dialFailed(log *slog.Logger, i int, name string, err error) {
 		level = slog.LevelDebug
 	}
 	if log.Enabled(context.Background(), level) {
-		log.Log(context.Background(), level, "engineio: transport dial failed", "transport", name, "err", internal.LogErr(err))
+		log.Log(context.Background(), level, "engineio: transport dial failed", "transport", name, "err", err)
 	}
 }

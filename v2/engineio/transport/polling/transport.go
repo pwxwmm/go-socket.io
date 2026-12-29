@@ -20,7 +20,7 @@ func init() {
 		case *serverConn:
 			c.log = log
 		case *clientConn:
-			c.log = log
+			c.log = internal.ClientLogger(log)
 		}
 	}
 }
@@ -117,7 +117,7 @@ func dial(client *http.Client, url *url.URL, requestHeader http.Header, maxPaylo
 
 	return &clientConn{
 		Payload:    payload.New(maxPayload, maxPayload),
-		log:        logger.Log,
+		log:        internal.ClientLogger(logger.Log),
 		httpClient: client,
 		request:    *req,
 		ctx:        ctx,

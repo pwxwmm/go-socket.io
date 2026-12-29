@@ -14,7 +14,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sshaplygin/go-socket.io/v2/engineio/internal"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
@@ -30,7 +29,7 @@ var closeBody = []byte{packet.CLOSE.StringByte()}
 type clientConn struct {
 	*payload.Payload
 
-	log          *slog.Logger // of the client; logger.Log until internal.SetLogger
+	log          *slog.Logger // of an internal.ClientLogger; over logger.Log until internal.SetLogger
 	httpClient   *http.Client
 	request      http.Request
 	remoteHeader atomic.Value
@@ -70,17 +69,10 @@ func (c *clientConn) failPost(err error) error {
 	return err
 }
 
-// logFailed logs what fail returned.
-func (c *clientConn) logFailed(op string, err error) {
+// logFailed logs as msg what fail returned.
+func (c *clientConn) logFailed(msg string, err error) {
 	if err != nil {
-		c.debug("engineio: "+op+" request failed", err)
-	}
-}
-
-// debug logs the error of a request, whose text can hold the URL.
-func (c *clientConn) debug(msg string, err error) {
-	if c.log.Enabled(context.Background(), slog.LevelDebug) {
-		c.log.Debug(msg, "err", internal.LogErr(err))
+		c.log.Debug(msg, "err", err)
 	}
 }
 
@@ -131,7 +123,7 @@ func (c *clientConn) CloseSession() error {
 	})
 	err := c.Close()
 	if sendErr != nil {
-		c.debug("engineio: send close packet failed", sendErr)
+		c.log.Debug("engineio: send close packet failed", "err", sendErr)
 	}
 	c.logDiscarded(rest)
 	return err
@@ -220,7 +212,7 @@ func (c *clientConn) servePost() {
 	for {
 		rest, failure, ok := c.postNext(&buf)
 		c.logDiscarded(rest)
-		c.logFailed("post", failure)
+		c.logFailed("engineio: post request failed", failure)
 		if !ok {
 			return
 		}
@@ -282,7 +274,7 @@ func (c *clientConn) getOpen() {
 
 	resp, err := c.httpClient.Do(&req)
 	if err != nil {
-		c.logFailed("get", c.fail("get", err))
+		c.logFailed("engineio: get request failed", c.fail("get", err))
 
 		return
 	}
@@ -303,7 +295,7 @@ func (c *clientConn) getOpen() {
 	}
 
 	if err != nil {
-		c.logFailed("get", c.fail("get", err))
+		c.logFailed("engineio: get request failed", c.fail("get", err))
 
 		return
 	}
@@ -312,7 +304,7 @@ func (c *clientConn) getOpen() {
 
 	if err = c.Payload.FeedIn(resp.Body); err != nil {
 		c.endUnusable(err)
-		c.debug("engineio: get payload failed", err)
+		c.log.Debug("engineio: get payload failed", "err", err)
 
 		return
 	}
@@ -332,7 +324,7 @@ func (c *clientConn) endUnusable(err error) {
 		return
 	}
 	_ = c.CloseSession() // always nil; sends nothing when the connection has been dropped
-	c.debug("engineio: get response unusable", err)
+	c.log.Debug("engineio: get response unusable", "err", err)
 }
 
 // serveGet polls until a request fails or the payload is closed or paused. If
@@ -355,7 +347,7 @@ func (c *clientConn) serveGet(after <-chan struct{}) {
 
 		resp, err := c.httpClient.Do(&req)
 		if err != nil {
-			c.logFailed("get", c.fail("get", err))
+			c.logFailed("engineio: get request failed", c.fail("get", err))
 
 			return
 		}
@@ -374,7 +366,7 @@ func (c *clientConn) serveGet(after <-chan struct{}) {
 		if err != nil {
 			c.logDiscarded(discardBody(resp.Body))
 
-			c.logFailed("get", c.fail("get", err))
+			c.logFailed("engineio: get request failed", c.fail("get", err))
 
 			return
 		}
