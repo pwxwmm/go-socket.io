@@ -94,7 +94,7 @@ func (c *conn) serveError() {
 
 			if handler := c.namespace(errMsg.namespace); handler != nil {
 				if f := handler.ErrorHandler(); f != nil && errMsg.conn != nil {
-					f(errMsg.conn, errMsg.err)
+					c.callError(errMsg.namespace, f, errMsg.conn, errMsg.err)
 				}
 			}
 			close(errMsg.done)

@@ -92,16 +92,12 @@ func (c *conn) disconnectNamespace(nc *namespaceConn, reason string) {
 	}
 	if nh != nil {
 		if _, err := nh.DispatchEvent(nc, "disconnecting", reflect.ValueOf(reason)); err != nil {
-			if f := nh.ErrorHandler(); f != nil {
-				f(nc, err)
-			} else {
-				c.unhandled(nc.namespace, err)
-			}
+			c.notify(nh, nc, err)
 		}
 	}
 	if nh != nil {
 		if f := nh.DisconnectHandler(); f != nil {
-			f(nc, reason)
+			c.callDisconnect(nh, f, nc, reason)
 		}
 	}
 	if c.owner != nil && draining {
@@ -177,7 +173,7 @@ func (c *conn) connected(err error) bool {
 		onError = root.ErrorHandler()
 	}
 	if err != nil && onError != nil {
-		onError(nil, err)
+		c.callError(rootNamespace, onError, nil, err)
 	} else if err != nil && !expected(err, c.writer.failed) {
 		c.unhandled(rootNamespace, err)
 	}

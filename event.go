@@ -56,10 +56,10 @@ type RemoteError = event.RemoteError
 // "socketio: handler panic" with its stack (see Server.OnError). A panic in an
 // OfFunc match function is logged in the same way (see Server.OfFunc). An error
 // result whose Error method panics is reported as one too. In the Go client, the
-// OnError of the handler's namespace receives one for a panic in a typed handler,
-// and without that OnError the client logs it the same way. Value is the value
-// passed to panic and Stack the panicking goroutine's stack from
-// runtime/debug.Stack.
+// OnError of the callback's namespace receives one for a panic in a typed handler
+// or, wrapped, in OnDisconnect, and without that OnError the client logs it the
+// same way. Value is the value passed to panic and Stack the panicking goroutine's
+// stack from runtime/debug.Stack.
 // *PanicError implements error; Error returns "panic: " followed by Value, and
 // Unwrap returns Value when it is an error. The peer never receives Value: it gets
 // the fixed text "internal error" where it gets a message.

@@ -64,7 +64,8 @@
 // connects to that namespace, and the full write buffer once for a session. A
 // client that does not read what the server sends it can cause the full write
 // buffer. The Go client logs "socketio: handler panic", with the stack, for a
-// panic of a typed handler when the handler's namespace has no OnError.
+// panic of a typed handler or of OnDisconnect when its namespace has no OnError,
+// and "socketio: error handler panic", with the stack, for a panic of its OnError.
 //
 // Expected closure of a session (EOF, a closed connection, a peer close, a
 // ping timeout and any failure after a close started other than a recovered

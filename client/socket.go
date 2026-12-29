@@ -414,10 +414,18 @@ func (s *Socket) OnConnect(f func(Conn) error) {
 //
 // After the last four the Client reconnects, unless WithReconnection(false).
 // A namespace the server rejected was never connected and gets no callback.
+//
+// A panic in f is recovered: the disconnect, and the reconnection after it, go on
+// as if f had returned. It is reported once, on the goroutine that called f, to
+// OnError as an error that wraps a *socketio.PanicError of the root package; without
+// OnError it is logged at WARN as "socketio: handler panic" with its stack.
 func (s *Socket) OnDisconnect(f func(Conn, string)) { s.handler.OnDisconnect(f) }
 
 // OnError sets the namespace's error callback. The end of the Engine.IO session is
 // not an error; see Client.OnError.
+//
+// A panic in f is recovered and logged at WARN as "socketio: error handler panic"
+// with its stack, and the client goes on as if f had returned.
 func (s *Socket) OnError(f func(Conn, error)) { s.handler.OnError(f) }
 
 // OnEvent replaces the namespace's handler for event. If the event's arguments do
@@ -700,7 +708,7 @@ func (m *clientState) detachLocked(s *Socket, reason string) func() {
 	}
 	if connected && claimed {
 		if f := s.handler.DisconnectHandler(); f != nil {
-			return func() { f(nc, reason) }
+			return func() { nc.conn.callDisconnect(s.handler, f, nc, reason) }
 		}
 	}
 	return nil

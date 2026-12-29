@@ -37,10 +37,6 @@ func (nc *namespaceConn) emitLocal(event string, args ...interface{}) {
 		}
 	}
 	if _, err := handler.DispatchEvent(nc, event, values...); err != nil {
-		if onError := handler.ErrorHandler(); onError != nil {
-			onError(nc, err)
-		} else {
-			nc.conn.unhandled(nc.namespace, err)
-		}
+		nc.conn.notify(handler, nc, err)
 	}
 }
