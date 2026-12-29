@@ -9,7 +9,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
@@ -17,6 +19,12 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/utils"
 	"github.com/sshaplygin/go-socket.io/v2/logger"
 )
+
+// closeTimeout bounds how long CloseSession waits for the POST in flight and for the CLOSE packet.
+const closeTimeout = time.Second
+
+// closeBody is the polling body that ends the session: one CLOSE packet.
+var closeBody = []byte{packet.CLOSE.StringByte()}
 
 type clientConn struct {
 	*payload.Payload
@@ -29,22 +37,57 @@ type clientConn struct {
 	// connection is closed.
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	opened     atomic.Bool // the request URL carries the sid
+	endSession sync.Once
+	// posting is held from the wait for packets to the answer of their POST: the server
+	// rejects overlapping POSTs, and CLOSE must follow the packets already accepted.
+	posting sync.Mutex
 }
 
-// storeUnlessClosed stores the failure of a request, unless Close aborted it:
-// the reader and writer then report the close, io.EOF, not the abort.
-func (c *clientConn) storeUnlessClosed(op string, err error) error {
-	if c.ctx.Err() != nil {
-		return nil
+// fail ends the connection after a request failed. Once the payload is closed it does
+// nothing: the reader and writer report why it closed, and CloseSession may still be sending.
+func (c *clientConn) fail(op string, err error) {
+	if c.Payload.Closed() {
+		return
 	}
-	return c.Payload.Store(op, err)
+	err = c.Payload.Store(op, err)
+	logger.Log.Debug("engineio: "+op+" request failed", "err", err)
+	_ = c.Close() // always nil
 }
 
-// Close closes the payload and aborts the requests in flight.
+// Close closes the payload and aborts the requests in flight. It does not tell the server,
+// so that a client can drop this connection and keep the session, as an upgrade does.
 func (c *clientConn) Close() error {
 	err := c.Payload.Close()
 	c.cancel()
 	return err
+}
+
+// CloseSession closes the connection and the session. It closes the payload, which releases
+// the reader and the writers at once, and tells the server with a CLOSE packet, as the Node
+// client does; without it a server that has no poll waiting would notice only at its ping
+// timeout. The CLOSE follows the packets whose writers have returned. CloseSession waits for
+// it up to closeTimeout, then aborts the requests in flight. It sends no CLOSE before the
+// OPEN packet, after Close or after a request has failed.
+func (c *clientConn) CloseSession() error {
+	c.endSession.Do(func() {
+		if !c.opened.Load() || c.ctx.Err() != nil {
+			return
+		}
+		_ = c.Payload.Close() // always nil
+		defer time.AfterFunc(closeTimeout, c.cancel).Stop()
+
+		c.posting.Lock()
+		defer c.posting.Unlock()
+		resp, err := c.post(closeBody)
+		if err != nil {
+			logger.Log.Debug("engineio: send close packet failed", "err", err)
+			return
+		}
+		discardBody(resp.Body)
+	})
+	return c.Close()
 }
 
 func (c *clientConn) Open() (transport.ConnParameters, error) {
@@ -90,6 +133,7 @@ func (c *clientConn) Open() (transport.ConnParameters, error) {
 	query := c.request.URL.Query()
 	query.Set("sid", conn.SID)
 	c.request.URL.RawQuery = query.Encode()
+	c.opened.Store(true)
 
 	go c.serveGet(opened)
 	go c.servePost()
@@ -125,56 +169,53 @@ func (c *clientConn) Resume() {
 }
 
 func (c *clientConn) servePost() {
+	var buf bytes.Buffer
+	for c.postNext(&buf) {
+	}
+}
+
+// postNext waits for packets and sends them in one POST. It reports false when the
+// connection has ended.
+func (c *clientConn) postNext(buf *bytes.Buffer) bool {
+	c.posting.Lock()
+	defer c.posting.Unlock()
+
+	buf.Reset()
+	if err := c.Payload.FlushOut(buf); err != nil {
+		return false
+	}
+
+	resp, err := c.post(buf.Bytes())
+	if err != nil {
+		c.fail("post", err)
+		return false
+	}
+
+	discardBody(resp.Body)
+
+	if resp.StatusCode != http.StatusOK {
+		c.fail("post", fmt.Errorf("invalid response: %s(%d)", resp.Status, resp.StatusCode))
+		return false
+	}
+
+	c.remoteHeader.Store(resp.Header)
+	return true
+}
+
+// post sends body in one POST of the session. The caller holds posting.
+func (c *clientConn) post(body []byte) (*http.Response, error) {
 	req := c.request
 	reqUrl := *req.URL
+	query := reqUrl.Query()
+	query.Set("t", utils.Timestamp())
+	reqUrl.RawQuery = query.Encode()
 
 	req.URL = &reqUrl
 	req.Method = http.MethodPost
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	req.ContentLength = int64(len(body))
 
-	var buf bytes.Buffer
-	req.Body = io.NopCloser(&buf)
-
-	query := reqUrl.Query()
-	for {
-		buf.Reset()
-
-		if err := c.Payload.FlushOut(&buf); err != nil {
-			return
-		}
-		query.Set("t", utils.Timestamp())
-		req.URL.RawQuery = query.Encode()
-		req.ContentLength = int64(buf.Len())
-
-		resp, err := c.httpClient.Do(&req)
-		if err != nil {
-			if err = c.storeUnlessClosed("post", err); err != nil {
-				logger.Log.Debug("engineio: post request failed", "err", err)
-			}
-
-			if err = c.Close(); err != nil {
-				logger.Log.Debug("engineio: close connection failed", "err", err)
-			}
-
-			return
-		}
-
-		discardBody(resp.Body)
-
-		if resp.StatusCode != http.StatusOK {
-			err = c.Payload.Store("post", fmt.Errorf("invalid response: %s(%d)", resp.Status, resp.StatusCode))
-			if err != nil {
-				logger.Log.Debug("engineio: post request failed", "err", err)
-			}
-
-			if err = c.Close(); err != nil {
-				logger.Log.Debug("engineio: close connection failed", "err", err)
-			}
-
-			return
-		}
-
-		c.remoteHeader.Store(resp.Header)
-	}
+	return c.httpClient.Do(&req)
 }
 
 func (c *clientConn) getOpen() {
@@ -190,13 +231,7 @@ func (c *clientConn) getOpen() {
 
 	resp, err := c.httpClient.Do(&req)
 	if err != nil {
-		if err = c.storeUnlessClosed("get", err); err != nil {
-			logger.Log.Debug("engineio: get request failed", "err", err)
-		}
-
-		if err = c.Close(); err != nil {
-			logger.Log.Debug("engineio: close connection failed", "err", err)
-		}
+		c.fail("get", err)
 
 		return
 	}
@@ -217,13 +252,7 @@ func (c *clientConn) getOpen() {
 	}
 
 	if err != nil {
-		if err = c.storeUnlessClosed("get", err); err != nil {
-			logger.Log.Debug("engineio: get request failed", "err", err)
-		}
-
-		if err = c.Close(); err != nil {
-			logger.Log.Debug("engineio: close connection failed", "err", err)
-		}
+		c.fail("get", err)
 
 		return
 	}
@@ -247,13 +276,11 @@ func (c *clientConn) failOversized(err error) {
 		return
 	}
 
-	if err = c.storeUnlessClosed("get", err); err != nil {
+	if !c.Payload.Closed() {
+		err = c.Payload.Store("get", err)
 		logger.Log.Debug("engineio: get response too large", "err", err)
 	}
-
-	if err = c.Close(); err != nil {
-		logger.Log.Debug("engineio: close connection failed", "err", err)
-	}
+	_ = c.CloseSession() // always nil; the session is still open on the server
 }
 
 // serveGet polls until a request fails or the payload is closed or paused. If
@@ -276,13 +303,7 @@ func (c *clientConn) serveGet(after <-chan struct{}) {
 
 		resp, err := c.httpClient.Do(&req)
 		if err != nil {
-			if err = c.storeUnlessClosed("get", err); err != nil {
-				logger.Log.Debug("engineio: get request failed", "err", err)
-			}
-
-			if err = c.Close(); err != nil {
-				logger.Log.Debug("engineio: close connection failed", "err", err)
-			}
+			c.fail("get", err)
 
 			return
 		}
@@ -301,13 +322,7 @@ func (c *clientConn) serveGet(after <-chan struct{}) {
 		if err != nil {
 			discardBody(resp.Body)
 
-			if err = c.Payload.Store("get", err); err != nil {
-				logger.Log.Debug("engineio: get request failed", "err", err)
-			}
-
-			if err = c.Close(); err != nil {
-				logger.Log.Debug("engineio: close connection failed", "err", err)
-			}
+			c.fail("get", err)
 
 			return
 		}

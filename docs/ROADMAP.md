@@ -422,6 +422,19 @@ peer against the WebSocket transport when its dependencies are installed.
   under continuous batches loses, repeats and reorders nothing, in a directed and a random
   test; other writers never split a batch, also one over the write limit;
   `BenchmarkPollingMessages` compares 100 `NextWriter` calls with one batch.
+- **Close of the Go polling client.** Closing the connection alone does not end the session: a
+  server with no poll waiting keeps it until the ping timeout. `Close` of the client therefore
+  sends `CLOSE`, as the Node client does. It releases the reader and the writers at once, lets
+  the POST in flight finish, so a message whose writer has returned is not lost, and sends
+  `CLOSE` in the next POST. It waits for both at most 1 s in all, then aborts its requests. It
+  sends no `CLOSE` after the server's own, before OPEN or after a request has failed. `Close`
+  of the transport connection sends no `CLOSE`, so the session outlives a polling connection
+  that an upgrade replaces; the client ends the session through the optional interface
+  `client.SessionCloser`. A websocket client only closes its connection, which the server
+  notices at once. Acceptance, `-race`: the server reads a message written just before `Close`
+  and then the end of the session, on both transports; `CLOSE` arrives once, after the POST in
+  flight; no `CLOSE` in each case above; a server that does not answer delays `Close` by 1 s
+  and the reader not at all.
 - `BenchmarkIdleConnections` (10k websocket connections, RSS and goroutines) recorded
   in `CHANGELOG.md` before and after the swap (both recorded there, with the commands, from
   `engineio/idle_bench_test.go`).
