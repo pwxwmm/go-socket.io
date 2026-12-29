@@ -206,8 +206,8 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   their records went to `logger.Log`, that is to `slog.Default()`, whatever logger the server
   had. The options and the transports of the caller are not changed. `packet.Encoder` logs
   nothing any more: its error joins the failure to close the frame.
-- A log handler of the `engineio` packages runs without a lock, so it can close or write to the
-  server, session or client whose record it handles; before, that deadlocked. The
+- A log handler of the `engineio` packages runs without a lock, so it can close the server,
+  session or client whose record it handles, and write to a session; before, that deadlocked. The
   `engineio: session close` record is written after the connection is closed and
   `Server.Close` has removed the session, and a concurrent `Close`, or a `NextReader` that
   fails because of the close, can return before it. A record whose level is off costs no

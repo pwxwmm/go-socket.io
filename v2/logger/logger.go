@@ -35,15 +35,17 @@
 // # Handlers
 //
 // A log handler is code of the application. The engineio packages call it on the
-// goroutine that has the record, without a lock, so it can call the server,
-// session or client whose record it handles: close it, or write to it. On polling
-// a write waits for the next poll of the client. A handler that blocks holds that
-// goroutine and what waits for it, never another session:
+// goroutine that has the record, without a lock, so it can close the server,
+// session or client whose record it handles, and write to a session, where a write
+// on polling waits for the next poll of the client. It must not write to a client:
+// a polling client can have the record on the goroutine that sends its writes, and
+// such a write ends only with the client. A handler that blocks holds its goroutine
+// and what waits for it, never another session:
 //
 //   - the caller that closes a session, or the timer that does, of a ping timeout
 //     or of a PING that cannot be written: the session close record, written after
 //     the connection is closed. For a session that Accept has not returned the
-//     caller is Server.Close, or an Accept that finds the server closed
+//     caller is Server.Close, or an Accept or a handshake that finds the server closed
 //   - the reader of a session or client, inside NextReader: a session close that the
 //     reader finds first and failures to close a reader or a connection
 //   - the HTTP request: a rejected request, a failed POST or poll response; the
@@ -58,7 +60,8 @@
 //   - the caller of Dial: a failed dial
 //
 // WithAttrs and WithGroup of a handler are called without a lock too, for a new
-// session and, before it leaves its old transport, for an upgraded one.
+// session and, before it leaves its old transport, for an upgraded one. One that
+// blocks there until the time for the upgrade is over fails the upgrade.
 //
 // The session close record follows the session open record: when a session is closed
 // while its open record is written, the handshake writes the close record too. A call
@@ -113,7 +116,8 @@
 // The library logs no packet payload, header, cookie or query of a request; only err
 // can quote a part of one, as described below. The user information, query and
 // fragment of a URL are left out of err in the records of a client, and the record of
-// a URL that does not parse has no detail.
+// a URL given to Dial that does not parse has no detail. The error of a redirect to a
+// URL that does not parse can quote a part of the user information in that URL.
 //
 // Text that a peer or the application chose can appear in transport, which holds the
 // name as the client sent it for a request rejected because of its transport or
