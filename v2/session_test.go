@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -17,9 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
-	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
@@ -79,17 +79,30 @@ func TestSession(t *testing.T) {
 		require.Equal(t, []string{
 			"WARN socketio: unhandled error nsp=/" + strings.Repeat("é", 127) + " err=Invalid namespace",
 		}, f.log.all())
+
+		name := "/" + strings.Repeat("é", 4096)
+		p.send("2" + name + `,["dropped"]`)
+		p.send("1" + name + ",")
+		require.Equal(t, "closed", p.next())
+		require.Eventually(t, func() bool { return len(f.log.all()) == 3 }, waitFor, time.Millisecond)
+		cut := "/" + strings.Repeat("é", 127)
+		require.Equal(t, []string{
+			"DEBUG socketio: packet dropped nsp=" + cut + " type=EVENT",
+			"WARN socketio: unhandled error nsp=" + cut + " err=" + errNotConnected.Error(),
+		}, f.log.all()[1:])
 	})
 
 	t.Run("engine reasons", func(t *testing.T) {
-		f := start(t, Options{Engine: engineio.Options{PingInterval: 50 * time.Millisecond, PingTimeout: 50 * time.Millisecond}})
+		f := start(t, Options{})
 		f.namespace("/")
 		p, s := f.connectPoller()
 		p.post("2") // a client sends no PING
 		f.endedFor(s, "transport error")
+		require.Empty(t, f.log.all(), "Engine.IO logs its own causes")
 
-		p, s = f.connectPoller()
-		require.Equal(t, []string{"2"}, p.poll()) // the PING, which gets no PONG
+		f = start(t, Options{Engine: engineio.Options{PingInterval: time.Second, PingTimeout: time.Second}})
+		f.namespace("/")
+		_, s = f.connectPoller() // it gets no PONG
 		f.endedFor(s, "ping timeout")
 		require.Empty(t, f.log.all(), "Engine.IO logs its own causes")
 	})
@@ -214,6 +227,18 @@ func TestDisconnect(t *testing.T) {
 			receive(t, done)
 			receive(t, sent)
 		})
+	})
+
+	t.Run("cancelled after it left its rooms", func(t *testing.T) {
+		var s *Socket
+		var connected atomic.Bool
+		a := &watchedAdapter{delAll: func() { connected.Store(s.Connected()) }}
+		f := start(t, Options{Adapter: a.factory})
+		n := f.namespace("/")
+		s = f.connect(f.dial(nil), "/")
+		require.NoError(t, s.Disconnect())
+		require.True(t, connected.Load(), "the context ended while the socket was in its rooms")
+		require.Nil(t, n.adapter.SocketRooms(s.ID()))
 	})
 
 	// The release and the DISCONNECT are one step: while the DISCONNECT waits for the lock
@@ -531,7 +556,7 @@ func TestPollingBatch(t *testing.T) {
 				alone = true
 				continue
 			}
-			require.LessOrEqual(t, len(body), pollingBody)
+			require.LessOrEqual(t, len(body), 1<<20-1<<10, "no room for a control packet at the default limit of a client")
 			for _, m := range got {
 				require.True(t, strings.HasPrefix(m, fmt.Sprintf(`42["n",%d,`, next)), "message %d", next)
 				next++
@@ -603,7 +628,6 @@ func TestPollingBatch(t *testing.T) {
 }
 
 func TestInboundLimits(t *testing.T) {
-	opts := Options{MaxEventBytes: 64, MaxAttachments: 2, AttachmentTimeout: 50 * time.Millisecond}
 	x := func(n int) string { return strings.Repeat("x", n) }
 	tests := []struct {
 		name        string
@@ -623,6 +647,10 @@ func TestInboundLimits(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			overTransports(t, func(t *testing.T, tr transport.Transport) {
+				opts := Options{MaxEventBytes: 64, MaxAttachments: 2}
+				if errors.Is(tt.err, parser.ErrAttachmentTimeout) {
+					opts.AttachmentTimeout = 50 * time.Millisecond
+				}
 				f := start(t, opts)
 				f.namespace("/")
 				p := f.dial(tr)
@@ -638,6 +666,7 @@ func TestInboundLimits(t *testing.T) {
 
 	t.Run("within the limits", func(t *testing.T) {
 		overTransports(t, func(t *testing.T, tr transport.Transport) {
+			opts := Options{MaxEventBytes: 64, MaxAttachments: 2, AttachmentTimeout: time.Second}
 			f := start(t, opts)
 			f.namespace("/")
 			p := f.dial(tr)
@@ -646,43 +675,29 @@ func TestInboundLimits(t *testing.T) {
 				p.send(`52-["a",{"_placeholder":true,"num":0}]`, x(20), x(5))
 			}
 			require.Eventually(t, func() bool { return len(f.log.all()) == 3 }, waitFor, time.Millisecond)
-			time.Sleep(2 * opts.AttachmentTimeout) // a timer that still runs would fire
+			time.Sleep(opts.AttachmentTimeout + 200*time.Millisecond) // a timer that still runs has fired
 			require.True(t, s.Connected())
 		})
 	})
+
+	// The reader takes no more of a message than the parser needs to reject it.
+	t.Run("read of a message", func(t *testing.T) {
+		message := strings.NewReader(strings.Repeat("x", 4096))
+		ses := &session{srv: &Server{opts: Options{MaxEventBytes: 64}}, conn: oneMessage{r: message}}
+		_, data, err := ses.next()
+		require.NoError(t, err)
+		require.Len(t, data, 65)
+	})
 }
 
-// gatedConn is a client connection whose reads wait while the gate is closed.
-type gatedConn struct {
-	net.Conn
-	open atomic.Pointer[chan struct{}]
+// oneMessage is a connection with one message to read.
+type oneMessage struct {
+	engineConn
+	r io.Reader
 }
 
-func (c *gatedConn) Read(b []byte) (int, error) {
-	<-*c.open.Load()
-	return c.Conn.Read(b)
-}
-
-func (c *gatedConn) shut() (reopen func()) {
-	gate := make(chan struct{})
-	c.open.Store(&gate)
-	return sync.OnceFunc(func() { close(gate) })
-}
-
-// gated returns a websocket transport and, once it has dialed, its connection. The small
-// receive buffer makes a peer that stops reading stall the server early.
-func gated() (*websocket.Transport, *gatedConn) {
-	c := &gatedConn{}
-	c.shut()()
-	return &websocket.Transport{NetDial: func(network, addr string) (net.Conn, error) {
-		conn, err := net.Dial(network, addr)
-		if err != nil {
-			return nil, err
-		}
-		_ = conn.(*net.TCPConn).SetReadBuffer(4 << 10)
-		c.Conn = conn
-		return c, nil
-	}}, c
+func (c oneMessage) NextReader() (frame.Type, io.ReadCloser, error) {
+	return frame.String, io.NopCloser(c.r), nil
 }
 
 func heapInUse() int64 {
@@ -699,13 +714,13 @@ func TestStalledPeer(t *testing.T) {
 	// budget is the default. The allocator rounds the size of a message up, here by a
 	// quarter at most.
 	const budget, allowed, freed = 8 << 20, 8<<20*5/4 + 1<<20, 1 << 20
-	stalls := map[string]func(t *testing.T, f *fixture) (s *Socket, reopen func()){
-		"websocket": func(_ *testing.T, f *fixture) (*Socket, func()) {
-			tr, conn := gated()
-			s := f.connect(f.dial(tr), "/")
-			return s, conn.shut()
+	stalls := map[string]func(f *fixture, g *gate) (s *Socket, reopen func()){
+		"websocket": func(f *fixture, g *gate) (*Socket, func()) {
+			s := f.connect(f.dial(nil), "/")
+			f.queued(s.ses, 0)
+			return s, g.shut()
 		},
-		"polling": func(_ *testing.T, f *fixture) (*Socket, func()) {
+		"polling": func(f *fixture, _ *gate) (*Socket, func()) {
 			_, s := f.connectPoller()
 			return s, func() {}
 		},
@@ -717,9 +732,9 @@ func TestStalledPeer(t *testing.T) {
 	for name, stall := range stalls {
 		for kind, pkt := range payloads {
 			t.Run(name+" "+kind, func(t *testing.T) {
-				f := start(t, Options{})
+				f, gate := startGated(t, Options{})
 				f.namespace("/")
-				s, reopen := stall(t, f)
+				s, reopen := stall(f, gate)
 				defer reopen()
 				size := 0
 				g, err := encodeGroup(pkt, parser.Limits{})
@@ -739,15 +754,40 @@ func TestStalledPeer(t *testing.T) {
 				require.LessOrEqual(t, grown, int64(allowed))
 				require.Greater(t, grown, int64(budget/2), "the measurement misses the queue")
 
-				for err == nil { // on websocket the peer may take a message more
-					err = s.SendPacket(bg, pkt)
-				}
-				require.ErrorIs(t, err, ErrWriteBufferFull)
+				require.ErrorIs(t, s.SendPacket(bg, pkt), ErrWriteBufferFull)
 				f.endedFor(s, "write buffer full")
 				require.Eventually(t, func() bool { return heapInUse()-before < freed }, waitFor, 10*time.Millisecond)
+				runtime.KeepAlive(s) // the application can hold a socket that has ended
 			})
 		}
 	}
+
+	// The memory of what is written is free while the session goes on with a queue that
+	// never gets empty.
+	t.Run("written", func(t *testing.T) {
+		const size, queued = 100 << 10, 70
+		f := start(t, Options{})
+		f.namespace("/")
+		p, s := f.connectPoller()
+		http.DefaultClient.CloseIdleConnections()
+		before := heapInUse()
+		for range queued {
+			require.NoError(t, s.SendPacket(bg, event(`["b",{"_placeholder":true,"num":0}]`, make([]byte, size))))
+		}
+		left := queued
+		for left > 7 {
+			for _, m := range p.poll() {
+				if strings.HasPrefix(m, "451-") {
+					left--
+				}
+			}
+			f.queued(s.ses, left)
+		}
+		require.Positive(t, left)
+		http.DefaultClient.CloseIdleConnections()
+		require.Eventually(t, func() bool { return heapInUse()-before < int64(left*size+freed) }, waitFor, 10*time.Millisecond)
+		runtime.KeepAlive(s)
+	})
 }
 
 func TestServerEnd(t *testing.T) {
@@ -770,7 +810,6 @@ func TestServerEnd(t *testing.T) {
 		f.namespace("/")
 		f.namespace("/b")
 		p, s := f.connectPoller()
-		p.post(`451-["a",{"_placeholder":true,"num":0}]`) // its timer ends in the drain
 		require.NoError(t, s.SendPacket(bg, event(`["last"]`)))
 		done := shutdown(f, bg)
 		f.endedFor(s, "server shutting down")
@@ -778,7 +817,7 @@ func TestServerEnd(t *testing.T) {
 		require.ErrorIs(t, s.SendPacket(bg, event(`["late"]`)), ErrSocketClosed)
 
 		// Nothing that arrives is answered or ends the drain.
-		for _, packets := range []string{"40/b,", "40/missing,", "41", `42["a"]`, "4malformed"} {
+		for _, packets := range []string{"40/b,", "40/missing,", "41", `42["a"]`, "4malformed", `451-["a",{"_placeholder":true,"num":0}]`} {
 			require.Equal(t, http.StatusOK, p.post(packets), packets)
 		}
 		time.Sleep(40 * time.Millisecond) // the attachment timer has passed
@@ -795,29 +834,56 @@ func TestServerEnd(t *testing.T) {
 	})
 
 	t.Run("Shutdown over websocket", func(t *testing.T) {
-		f := start(t, Options{})
+		f, g := startGated(t, Options{})
 		f.namespace("/")
 		f.namespace("/b")
-		tr, conn := gated()
-		p := f.dial(tr)
+		p := f.dial(nil)
 		s := f.connect(p, "/")
-		reopen := conn.shut()
+		f.queued(s.ses, 0)
+		reopen := g.shut()
 		defer reopen()
 		const count = 120 // 6 MiB, more than the buffers of the connection
-		for range count {
-			require.NoError(t, s.SendPacket(bg, event(`["`+strings.Repeat("x", 50<<10)+`"]`)))
+		payload := strings.Repeat("x", 50<<10)
+		for i := range count {
+			require.NoError(t, s.SendPacket(bg, event(fmt.Sprintf(`["%d%s"]`, i, payload))))
 		}
+		f.writing(s.ses, count-1) // nothing has left the server
 		done := shutdown(f, bg)
 		draining(t, s.ses)
+		read := g.read.Load()
 		p.send("0/b,")
 		p.send("1")
+		// Two frames with 6 bytes of header and mask: the close must find no unread data, or
+		// it resets the connection (Shutdown).
+		sent := int64(len("40/b,") + len("41") + 2*6)
+		require.Eventually(t, func() bool { return g.read.Load() == read+sent }, waitFor, time.Millisecond)
 		reopen()
-		for range count {
-			require.True(t, strings.HasPrefix(p.next(), `2["xxx`))
+		for i := range count {
+			require.True(t, strings.HasPrefix(p.next(), fmt.Sprintf(`2["%dx`, i)), "message %d", i)
 		}
 		require.Equal(t, "closed", p.next())
 		require.NoError(t, receive(t, done))
 		f.endedFor(s, "server shutting down")
+	})
+
+	// The last message is being written and nothing is queued behind it.
+	t.Run("Shutdown during a write", func(t *testing.T) {
+		f, g := startGated(t, Options{})
+		f.namespace("/")
+		p := f.dial(nil)
+		s := f.connect(p, "/")
+		f.queued(s.ses, 0)
+		reopen := g.shut()
+		defer reopen()
+		require.NoError(t, s.SendPacket(bg, event(`["last"]`)))
+		f.writing(s.ses, 0)
+		done := shutdown(f, bg)
+		f.endedFor(s, "server shutting down")
+		draining(t, s.ses)
+		reopen()
+		require.Equal(t, `2["last"]`, p.next())
+		require.Equal(t, "closed", p.next())
+		require.NoError(t, receive(t, done))
 	})
 
 	// Shutdown has begun and has not reached the session.
@@ -905,9 +971,58 @@ func TestServerEnd(t *testing.T) {
 		})
 	})
 
+	t.Run("Close with a queue", func(t *testing.T) {
+		f := start(t, Options{})
+		f.namespace("/")
+		p, s := f.connectPoller()
+		require.NoError(t, s.SendPacket(bg, event(`["never read"]`)))
+		require.NoError(t, f.srv.Close())
+		f.endedFor(s, "server shutting down")
+		require.Equal(t, "server shutting down", s.ses.conn.CloseReason())
+		require.Zero(t, f.srv.engine.Count())
+		status, _ := p.get()
+		require.Equal(t, http.StatusBadRequest, status)
+	})
+
+	// A session that Engine.IO accepted before the shutdown and the server gets after it.
+	t.Run("late session", func(t *testing.T) {
+		f := start(t, Options{}, func(h http.Handler) http.Handler {
+			return h.(*Server).engine // past the 503 of Server.ServeHTTP
+		})
+		f.srv.mu.Lock()
+		f.srv.closing = true
+		close(f.srv.idle)
+		f.srv.mu.Unlock()
+		p := f.poller()
+		require.Eventually(t, func() bool { return f.srv.engine.Count() == 0 }, waitFor, time.Millisecond)
+		status, _ := p.get()
+		require.Equal(t, http.StatusBadRequest, status)
+	})
+
+	// The reader looked the namespace up before the session ended.
+	t.Run("CONNECT on an ended session", func(t *testing.T) {
+		for name, end := range map[string]func(*session){
+			"drains": func(ses *session) { ses.drain(reasonShutdown) },
+			"closed": func(ses *session) { ses.end(reasonShutdown) },
+		} {
+			t.Run(name, func(t *testing.T) {
+				f := start(t, Options{})
+				f.namespace("/")
+				n := f.namespace("/b")
+				_, s := f.connectPoller()
+				require.NoError(t, s.SendPacket(bg, event(`["x"]`)))
+				end(s.ses)
+				b := newSocket(n, s.ses)
+				require.ErrorIs(t, b.open(), ErrSocketClosed)
+				require.False(t, b.Connected())
+				require.Nil(t, n.adapter.SocketRooms(b.ID()))
+			})
+		}
+	})
+
 	// Close waits for a socket that another goroutine is ending, and closes the adapter
 	// after it.
-	t.Run("Close during Disconnect", func(t *testing.T) {
+	closeDuring := func(t *testing.T, leave func(p *peer, s *Socket)) {
 		held, release := make(chan struct{}), make(chan struct{})
 		var left, closedAfter atomic.Bool
 		a := &watchedAdapter{
@@ -916,8 +1031,9 @@ func TestServerEnd(t *testing.T) {
 		}
 		f := start(t, Options{Adapter: a.factory})
 		f.namespace("/")
-		s := f.connect(f.dial(nil), "/")
-		go func() { _ = s.Disconnect() }()
+		p := f.dial(nil)
+		s := f.connect(p, "/")
+		leave(p, s)
 		receive(t, held)
 		closed := make(chan error, 1)
 		go func() { closed <- f.srv.Close() }()
@@ -935,6 +1051,12 @@ func TestServerEnd(t *testing.T) {
 		require.NoError(t, receive(t, closed))
 		require.False(t, s.Connected())
 		require.True(t, closedAfter.Load())
+	}
+	t.Run("Close during Disconnect", func(t *testing.T) {
+		closeDuring(t, func(_ *peer, s *Socket) { go func() { _ = s.Disconnect() }() })
+	})
+	t.Run("Close during the departure of the client", func(t *testing.T) {
+		closeDuring(t, func(p *peer, _ *Socket) { _ = p.conn.Close() })
 	})
 
 	// Clients connect, send and leave while the server ends.

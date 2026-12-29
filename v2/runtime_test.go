@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,8 +30,16 @@ const waitFor = 5 * time.Second
 
 // records is a slog.Handler that keeps the records of the socketio layer as text.
 type records struct {
-	mu    sync.Mutex
-	lines []string
+	mu      sync.Mutex
+	lines   []string
+	message string // of the records of any layer that call watcher
+	watcher func()
+}
+
+func (r *records) watch(message string, f func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.message, r.watcher = message, f
 }
 
 func (r *records) Enabled(context.Context, slog.Level) bool { return true }
@@ -37,6 +47,12 @@ func (r *records) WithAttrs([]slog.Attr) slog.Handler       { return r }
 func (r *records) WithGroup(string) slog.Handler            { return r }
 
 func (r *records) Handle(_ context.Context, rec slog.Record) error {
+	r.mu.Lock()
+	message, watcher := r.message, r.watcher
+	r.mu.Unlock()
+	if watcher != nil && rec.Message == message {
+		watcher()
+	}
 	if !strings.HasPrefix(rec.Message, "socketio: ") {
 		return nil
 	}
@@ -70,6 +86,22 @@ type fixture struct {
 
 func start(t testing.TB, opts Options, wrap ...func(http.Handler) http.Handler) *fixture {
 	t.Helper()
+	return serve(t, opts, nil, wrap...)
+}
+
+// startGated starts a server whose writes to its connections wait while the gate is shut.
+// They have no other time bound, so a test does not depend on the size of a buffer of the
+// connection or on the speed of the machine.
+func startGated(t testing.TB, opts Options) (*fixture, *gate) {
+	t.Helper()
+	g := &gate{}
+	g.shut()()
+	opts.Engine.WriteTimeout = time.Hour
+	return serve(t, opts, g), g
+}
+
+func serve(t testing.TB, opts Options, g *gate, wrap ...func(http.Handler) http.Handler) *fixture {
+	t.Helper()
 	before := moduleGoroutines()
 	f := &fixture{t: t, log: &records{}}
 	opts.Logger = slog.New(f.log)
@@ -80,7 +112,11 @@ func start(t testing.TB, opts Options, wrap ...func(http.Handler) http.Handler) 
 	for _, w := range wrap {
 		h = w(h)
 	}
-	ts := httptest.NewServer(h)
+	ts := httptest.NewUnstartedServer(h)
+	if g != nil {
+		ts.Listener = gatedListener{ts.Listener, g}
+	}
+	ts.Start()
 	f.url = ts.URL + "/socket.io/"
 	t.Cleanup(func() {
 		require.NoError(t, srv.Close())
@@ -98,6 +134,45 @@ func start(t testing.TB, opts Options, wrap ...func(http.Handler) http.Handler) 
 		}, waitFor, 5*time.Millisecond, "goroutines remain: %v", &left)
 	})
 	return f
+}
+
+// gate holds the writes of the server while it is shut and counts the bytes that the server
+// has read.
+type gate struct {
+	open atomic.Pointer[chan struct{}] // closed while the gate is open
+	read atomic.Int64
+}
+
+func (g *gate) shut() (reopen func()) {
+	c := make(chan struct{})
+	g.open.Store(&c)
+	return sync.OnceFunc(func() { close(c) })
+}
+
+type gatedListener struct {
+	net.Listener
+	g *gate
+}
+
+func (l gatedListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	return gatedConn{conn, l.g}, err
+}
+
+type gatedConn struct {
+	net.Conn
+	g *gate
+}
+
+func (c gatedConn) Write(b []byte) (int, error) {
+	<-*c.g.open.Load()
+	return c.Conn.Write(b)
+}
+
+func (c gatedConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	c.g.read.Add(int64(n))
+	return n, err
 }
 
 func (f *fixture) namespace(name string) *Namespace {
@@ -356,6 +431,16 @@ func (f *fixture) waitStack(functions ...string) {
 			}
 		}
 		return false
+	}, waitFor, time.Millisecond)
+}
+
+// writing waits until the writer of ses has taken a message, with n more queued behind it.
+func (f *fixture) writing(ses *session, n int) {
+	f.t.Helper()
+	require.Eventually(f.t, func() bool {
+		ses.out.mu.Lock()
+		defer ses.out.mu.Unlock()
+		return len(ses.out.groups) == n && ses.out.count == n+1
 	}, waitFor, time.Millisecond)
 }
 
