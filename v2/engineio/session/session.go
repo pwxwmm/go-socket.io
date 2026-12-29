@@ -35,6 +35,11 @@ type upgrader interface {
 	Closed() bool
 }
 
+// peerCloser is a connection, websocket, that knows that its peer has ended it.
+type peerCloser interface {
+	PeerClosed() bool
+}
+
 type Session struct {
 	conn      transport.Conn
 	params    transport.ConnParameters
@@ -186,23 +191,36 @@ func (s *Session) observe(reason string, err error) {
 	s.cause.CompareAndSwap(nil, &closeCause{reason, err})
 }
 
+// lost observes the end of the connection by err: "transport close" when its peer has ended
+// it, "transport error" otherwise.
+func (s *Session) lost(err error) {
+	s.upgradeLocker.RLock()
+	conn := s.conn
+	s.upgradeLocker.RUnlock()
+	if c, ok := conn.(peerCloser); ok && c.PeerClosed() {
+		s.observe(reasonTransportClose, nil)
+		return
+	}
+	s.observe(reasonTransportError, err)
+}
+
 // fail observes a non-nil err of a transport read as "ping timeout" once the read
-// deadline of setDeadline has passed, as "transport error" before, and returns it.
+// deadline of setDeadline has passed, as lost does before, and returns it.
 func (s *Session) fail(err error) error {
 	if err != nil && time.Now().UnixNano() >= s.deadline.Load() {
 		s.observe(reasonPingTimeout, nil)
 	} else if err != nil {
-		s.observe(reasonTransportError, err)
+		s.lost(err)
 	}
 	return err
 }
 
-// failWrite observes a non-nil err of a transport write as "transport error", which an
-// expired WriteTimeout of the transport is, and returns it. The error of a message that the
-// transport rejects is not observed, because the session goes on.
+// failWrite observes a non-nil err of a transport write as lost does, which makes an expired
+// WriteTimeout of the transport a "transport error", and returns it. The error of a message
+// that the transport rejects is not observed, because the session goes on.
 func (s *Session) failWrite(err error) error {
 	if err != nil && !s.rejected(err) {
-		s.observe(reasonTransportError, err)
+		s.lost(err)
 	}
 	return err
 }
@@ -763,7 +781,7 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 	}
 
 	if err := s.setDeadline(); err != nil { // the read deadline now applies to conn
-		s.observe(reasonTransportError, err)
+		s.lost(err)
 		_ = s.Close()
 	}
 

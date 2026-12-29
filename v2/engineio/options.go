@@ -41,7 +41,8 @@ type Options struct {
 	// body, of a websocket message, of the pong or close frame that answers the peer's
 	// and of the 101 response. An expired write closes
 	// the session with reason "transport error", except that of the answer to a polling
-	// POST and that of a poll response that holds only NOOPs. A shorter
+	// POST, that of a poll response that holds only NOOPs and that of the answer to a close
+	// frame, which has ended the session with "transport close". A shorter
 	// http.Server.WriteTimeout still bounds polling responses, as polling.Transport.WriteTimeout says. Zero keeps
 	// the transport values, 10 s by default, where a negative value disables the bound
 	// (Node's server has no write timeout); Normalize rejects a negative value and

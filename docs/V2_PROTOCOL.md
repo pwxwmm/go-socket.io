@@ -71,9 +71,29 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   next poll is not a write and `WriteTimeout` does not bound it; the Go polling client's
   requests stay bounded by its `http.Client`. An expired write of a websocket message or
   frame or of a poll response closes the session with reason `transport error`, also when
-  a `PING` and other writers are queued behind it. An expired write of the `ok` of a POST, or
+  a `PING` and other writers are queued behind it; the answer to a close frame is the
+  exception (next item). An expired write of the `ok` of a POST, or
   of a poll response that holds only `NOOP`, does not end the session.
   The Node server has no write timeout.
+- End of a websocket connection. The first cause gives the reason of the session, on a session
+  opened on websocket and after an upgrade:
+
+  | The connection ends because | Reason |
+  | --- | --- |
+  | the peer sends a valid close frame, whatever its status and whether the answer to it can be written | `transport close` |
+  | a read finds the connection ended or lost: FIN without a close frame, a reset, also inside a frame | `transport close` |
+  | a write fails before a read has found the connection lost, or exceeds `WriteTimeout`; the pong that answers a websocket ping included | `transport error` |
+  | a frame violates the WebSocket protocol (no mask, a reserved opcode or bit, invalid UTF-8, an invalid close frame), or a message exceeds `MaxPayload` | `transport error` |
+  | the client sends an Engine.IO `CLOSE`, on which the server closes the connection at once | `transport close` |
+  | the client sends an Engine.IO `PING`, or a message that is not an Engine.IO packet | `transport error` |
+  | no `PONG` arrives in time, or a read fails after the read deadline | `ping timeout` |
+
+  A websocket ping frame is answered and does not end the session. The Node server
+  (`engine.io` 6.6.13 with `ws` 8.23.4) gives the same reasons, except that it ignores a
+  `CLOSE` on websocket until the client drops the connection, a message that is not an
+  Engine.IO packet gives `parse error`, a pong that cannot be written gives
+  `transport close`, and a close frame that arrives while the server writes gives
+  `transport close` or `transport error`, whichever Node notices first.
 - Overlapping polls: one GET waits for packets at a time. A GET that arrives while
   another one waits is answered with HTTP 400 and closes the session with reason
   `transport error` (`overlap from client`), as on the Node server; the body has code 3, where

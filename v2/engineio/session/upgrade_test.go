@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"log/slog"
 	"testing"
 	"time"
@@ -118,4 +119,45 @@ func TestSessionUpgradeDefaultWindow(t *testing.T) {
 	probe(t, next)
 	next.send(t, packet.UPGRADE)
 	require.Eventually(t, func() bool { return s.Transport() == "websocket" }, 5*time.Second, time.Millisecond)
+}
+
+// gonePeer is a connection whose peer has ended it, as the websocket connection is once a
+// reader has found that out and closed it.
+type gonePeer struct{ *peerConn }
+
+func (c gonePeer) PeerClosed() bool { return true }
+
+// closedPeer is a gonePeer that also refuses a deadline, as a closed connection does.
+type closedPeer struct{ gonePeer }
+
+func (c closedPeer) SetReadDeadline(time.Time) error { return errors.New("closed") }
+
+// TestSessionPeerGoneAfterSwitch: when the peer is gone right after an upgrade has switched
+// the session, the read deadline cannot be set on the connection that a reader has closed. The
+// session then ends with "transport close", as with the failure of that reader.
+func TestSessionPeerGoneAfterSwitch(t *testing.T) {
+	s := newTestSession(t, pausablePeer{newPeerConn()}, "polling")
+	next := newPeerConn()
+	done := make(chan struct{})
+	go func() { defer close(done); s.upgrading("websocket", closedPeer{gonePeer{next}}) }()
+	probe(t, next)
+	next.send(t, packet.UPGRADE)
+	<-done
+	require.Equal(t, "transport close", s.CloseReason())
+}
+
+// TestSessionWritePeerGone: a write that fails because the reader has found that the peer has
+// ended the connection, and closed it, ends the session with "transport close", although no
+// read has failed yet. On another connection a failed write is a "transport error".
+func TestSessionWritePeerGone(t *testing.T) {
+	peer, gone := newPeerConn(), newPeerConn()
+	peer.failWrites.Store(true)
+	gone.failWrites.Store(true)
+	for want, conn := range map[string]transport.Conn{"transport error": peer, "transport close": gonePeer{gone}} {
+		s := newTestSession(t, conn, "websocket")
+		w, err := s.NextWriter(frame.String)
+		require.NoError(t, err)
+		require.ErrorIs(t, w.Close(), errWriteFailed)
+		require.Equal(t, want, s.CloseReason())
+	}
 }

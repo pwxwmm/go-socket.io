@@ -98,7 +98,7 @@ func TestSessionCloseRecord(t *testing.T) {
 			require.Equal(t, io.EOF, readAll(conn))
 			require.NoError(t, conn.Close())
 		}},
-		{"peer close", "W", "transport error", "", func(t *testing.T, f *logFixture) {
+		{"peer close", "W", "transport close", "", func(t *testing.T, f *logFixture) {
 			conn := f.accept(t)
 			require.NoError(t, f.cl.Close())
 			require.Error(t, readAll(conn))
@@ -116,7 +116,7 @@ func TestSessionCloseRecord(t *testing.T) {
 		// observable through the reason: each PING moves the deadline to pingInterval +
 		// pingTimeout from then, so the ping timeout of an unanswered PING ends the
 		// session before a deadline could turn a peer close into "ping timeout".
-		{"peer close after upgrade", "P", "transport error", "websocket", func(t *testing.T, f *logFixture) {
+		{"peer close after upgrade", "P", "transport close", "websocket", func(t *testing.T, f *logFixture) {
 			conn := f.accept(t)
 			f.upgrade(t, conn)
 			require.NoError(t, f.cl.Close())

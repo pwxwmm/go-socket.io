@@ -210,6 +210,11 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   a message of 32 bytes over loopback TCP is written and read in 9.2 us instead of 10.7 us,
   with 632 B and 5 allocations in both cases, and an idle session holds 9.2 KB of heap instead
   of 5.0 KB, both ends of its connection included.
+- A websocket client that sends a close frame, or whose connection is found closed or lost by
+  a read, ends the session with reason `transport close`, as on the Node server (stage 2.3);
+  before, with `transport error`. The close record then has no `err`. A failed or expired
+  write that comes first and a violation by the peer still give `transport error`;
+  [V2_PROTOCOL.md](../docs/V2_PROTOCOL.md) has the rule.
 - The module requires Go 1.26 (was 1.22), because `github.com/gobwas/ws` v1.5.0 declares it.
   That release fixes GO-2026-6940 (GHSA-4xr6-hc3h-f6jq): the `wsutil` readers allocated a
   buffer of the payload length that a peer declared in the frame header before reading the
