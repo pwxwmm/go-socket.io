@@ -85,8 +85,8 @@ func TestClientCloseSession(t *testing.T) {
 	assert.Equal(t, io.EOF, err)
 }
 
-// TestClientCloseSessionWithoutClosePacket: a connection that Close has dropped, or whose
-// request failed, sends no CLOSE.
+// TestClientCloseSessionWithoutClosePacket: a connection that is not open yet, that Close has
+// dropped, or whose request fails before CloseSession or while it waits, sends no CLOSE.
 func TestClientCloseSessionWithoutClosePacket(t *testing.T) {
 	t.Run("connection closed", func(t *testing.T) {
 		c, posts := dialClosing(t, nil, nil)
@@ -98,9 +98,41 @@ func TestClientCloseSessionWithoutClosePacket(t *testing.T) {
 		c, posts := dialClosing(t, func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "gone", http.StatusBadRequest) }, nil)
 		_, _, _, err := c.NextReader()
 		require.ErrorContains(t, err, "400")
-		<-c.ctx.Done() // the reader can wake before the requests are aborted
 		require.NoError(t, c.CloseSession())
 		assert.Empty(t, posts())
+	})
+	t.Run("post in flight fails", func(t *testing.T) {
+		arrived, release := make(chan struct{}), make(chan struct{})
+		c, posts := dialClosing(t, nil, func(w http.ResponseWriter, _ *http.Request) {
+			close(arrived)
+			<-release
+			http.Error(w, "gone", http.StatusBadRequest)
+		})
+		w, err := c.NextWriter(frame.String, packet.MESSAGE)
+		require.NoError(t, err)
+		_, _ = io.WriteString(w, "bye")
+		require.NoError(t, w.Close())
+		<-arrived
+		closed := make(chan error, 1)
+		go func() { closed <- c.CloseSession() }()
+		_, _, _, err = c.NextReader() // CloseSession has closed the payload
+		require.Equal(t, io.EOF, err)
+		close(release)
+		require.NoError(t, <-closed)
+		assert.Equal(t, []string{"4bye"}, posts())
+	})
+	t.Run("not open", func(t *testing.T) {
+		requests := 0
+		s := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
+		u, err := url.Parse(s.URL)
+		require.NoError(t, err)
+		conn, err := (&Transport{Client: &http.Client{}}).Dial(u, nil)
+		require.NoError(t, err)
+		require.NoError(t, conn.(*clientConn).CloseSession())
+		_, _, _, err = conn.NextReader()
+		assert.Equal(t, io.EOF, err)
+		s.Close() // waits for the handlers
+		assert.Zero(t, requests)
 	})
 }
 

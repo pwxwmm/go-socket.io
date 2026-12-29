@@ -53,7 +53,15 @@ func (c *clientConn) fail(op string, err error) {
 	}
 	err = c.Payload.Store(op, err)
 	logger.Log.Debug("engineio: "+op+" request failed", "err", err)
+	c.cancel()    // before the reader and writers see the failure: a CloseSession they call sends no CLOSE
 	_ = c.Close() // always nil
+}
+
+// failPost is fail for a POST of packets. It also ends a CloseSession that waits for that
+// POST, which then sends no CLOSE. The caller holds posting.
+func (c *clientConn) failPost(err error) {
+	c.fail("post", err)
+	c.cancel()
 }
 
 // Close closes the payload and aborts the requests in flight. It does not tell the server,
@@ -69,7 +77,7 @@ func (c *clientConn) Close() error {
 // client does; without it a server that has no poll waiting would notice only at its ping
 // timeout. The CLOSE follows the packets whose writers have returned. CloseSession waits for
 // it up to closeTimeout, then aborts the requests in flight. It sends no CLOSE before the
-// OPEN packet, after Close or after a request has failed.
+// OPEN packet, after Close, after a request has failed or when the POST in flight fails.
 func (c *clientConn) CloseSession() error {
 	c.endSession.Do(func() {
 		if !c.opened.Load() || c.ctx.Err() != nil {
@@ -80,6 +88,9 @@ func (c *clientConn) CloseSession() error {
 
 		c.posting.Lock()
 		defer c.posting.Unlock()
+		if c.ctx.Err() != nil {
+			return
+		}
 		resp, err := c.post(closeBody)
 		if err != nil {
 			logger.Log.Debug("engineio: send close packet failed", "err", err)
@@ -187,14 +198,14 @@ func (c *clientConn) postNext(buf *bytes.Buffer) bool {
 
 	resp, err := c.post(buf.Bytes())
 	if err != nil {
-		c.fail("post", err)
+		c.failPost(err)
 		return false
 	}
 
 	discardBody(resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
-		c.fail("post", fmt.Errorf("invalid response: %s(%d)", resp.Status, resp.StatusCode))
+		c.failPost(fmt.Errorf("invalid response: %s(%d)", resp.Status, resp.StatusCode))
 		return false
 	}
 

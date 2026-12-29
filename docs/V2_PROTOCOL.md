@@ -102,8 +102,9 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
 - Close by the Go polling client: `Close` releases the reader and the writers at once, lets the
   POST in flight finish, then sends `CLOSE` in a POST of its own, as the Node client does, and
   aborts the waiting poll once that POST is answered. It waits at most one second for both
-  POSTs. It sends no `CLOSE` when the server has sent its own or when a request has failed. A
-  client that disappears without `CLOSE` while no poll waits is noticed at the ping timeout.
+  POSTs. It sends no `CLOSE` when the server has sent its own, when a request has failed before
+  or when the POST in flight fails. A client that disappears without `CLOSE` while no poll waits
+  is noticed at the ping timeout.
 - Batching: a poll response carries the packets of all writers that wait for it, in the order
   they started to wait. A writer's `Close` returns once the response is written, so one
   goroutine that writes packets one after another with `NextWriter` sends one packet per poll.
