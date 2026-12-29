@@ -21,6 +21,8 @@ import (
 	"sync"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 	"github.com/sshaplygin/go-socket.io/v2/logger"
 	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
@@ -32,6 +34,7 @@ import (
 type Server struct {
 	opts   Options // normalized, Adapter set
 	limits parser.Limits
+	carry  int // the largest message that the engine writes, with its type byte
 	log    *slog.Logger
 	engine *engineio.Server
 
@@ -79,6 +82,7 @@ func NewServer(opts Options) (*Server, error) {
 		limits: parser.Limits{
 			MaxEventBytes: o.MaxEventBytes, MaxAttachments: o.MaxAttachments, AttachmentTimeout: o.AttachmentTimeout,
 		},
+		carry:      largestMessage(&engine),
 		log:        logger.Wrap(o.Logger),
 		engine:     engineio.NewServer(&engine),
 		sessions:   make(map[*session]struct{}),
@@ -88,6 +92,31 @@ func NewServer(opts Options) (*Server, error) {
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	go s.accept()
 	return s, nil
+}
+
+// largestMessage returns the limit that the websocket transport of e applies to a message it
+// writes. A transport of another type applies its own, which is not known here.
+func largestMessage(e *engineio.Options) int {
+	if e.MaxPayload > 0 {
+		return e.MaxPayload
+	}
+	for _, t := range e.Transports {
+		if ws, ok := t.(*websocket.Transport); ok && ws.MaxPayload > 0 {
+			return ws.MaxPayload
+		}
+	}
+	return payload.DefaultMaxPayload
+}
+
+// encode encodes a packet of the application and checks it against the limits of the parser
+// and of the engine. Every packet that the application sends goes through it, whatever the
+// transport of its session, which can change by an upgrade before the packet is written.
+func (s *Server) encode(p parser.Packet) (group, error) {
+	g, err := encodeGroup(p, s.limits)
+	if err == nil {
+		err = g.fits(s.carry)
+	}
+	return g, err
 }
 
 // accept starts the reader and the writer of each session until the Engine.IO server is

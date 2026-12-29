@@ -21,7 +21,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `Socket.SendPacket` for events without an acknowledgement.
 - `Options.OutboundQueueGroups` and `OutboundQueueBytes` bound what a session has queued
   and not written; a packet over them returns `ErrWriteBufferFull` and closes the session.
-  A polling response holds whole messages up to 1 MiB less 1 KiB. A packet over
+  A polling response holds whole messages up to 1 MiB less 1 KiB. A message with an envelope
+  or attachment over `Engine.MaxPayload` returns `ErrMessageTooLarge` over every transport
+  and leaves the session open. An inbound packet over
   `MaxEventBytes` or `MaxAttachments`, an attachment that is late by `AttachmentTimeout`, a
   malformed packet and one that the state of its namespace does not admit close the session
   with `parse error`.

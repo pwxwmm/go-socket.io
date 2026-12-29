@@ -344,6 +344,9 @@ Differences from the Node server:
   `OutboundQueueBytes` (8 MiB, attachments included), counted until a message is written. A
   message over a limit closes the session, whose client sees `transport close`, or
   `transport error` over polling when no poll was waiting, and reconnects. Node has no limit.
+- An outbound message is refused with `ErrMessageTooLarge`, and the session stays open, when
+  it exceeds `MaxEventBytes`, or when its envelope with the type byte or one of its
+  attachments exceeds `Engine.MaxPayload` (1 MiB), over polling too. Node has no limit.
 - One polling response holds whole messages, attachments included, up to 1 MiB less 1 KiB;
   the rest waits for the next poll, and a single larger message goes alone. Node puts
   everything that is queued in one response.

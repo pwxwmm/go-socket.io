@@ -151,8 +151,8 @@ func (s *Socket) Disconnect() error {
 // received it.
 //
 // The error matches ErrSocketClosed once the socket has ended, the error of ctx when ctx has
-// ended, ErrMessageTooLarge or ErrTooManyAttachments past the limits of Options, and
-// ErrWriteBufferFull when the packet does not fit in the outbound queue of the session. The
+// ended, ErrMessageTooLarge or ErrTooManyAttachments past the limits of Options, which leaves
+// the session open, and ErrWriteBufferFull when the packet does not fit in the outbound queue of the session. The
 // last closes the session with all its sockets and discards the queue; of the calls that
 // meet the full queue one gets that error and the others ErrSocketClosed.
 func (s *Socket) SendPacket(ctx context.Context, p parser.Packet) error {
@@ -166,7 +166,7 @@ func (s *Socket) SendPacket(ctx context.Context, p parser.Packet) error {
 		return parser.ErrInvalid
 	}
 	p.Namespace = s.nsp.name
-	g, err := encodeGroup(p, s.nsp.srv.limits)
+	g, err := s.nsp.srv.encode(p)
 	if err != nil {
 		return err
 	}

@@ -49,6 +49,23 @@ func encodeControl(t parser.Type, nsp string, data []byte) (group, error) {
 		parser.Limits{MaxEventBytes: controlBytes + len(nsp)})
 }
 
+// fits returns ErrMessageTooLarge when a message of g is larger than limit, which a
+// websocket transport refuses to write. The type byte of the envelope counts; an attachment
+// has none.
+func (g *group) fits(limit int) error {
+	if len(g.text) >= limit {
+		return fmt.Errorf("%w: an envelope of %d bytes and its type byte pass the %d bytes of Engine.MaxPayload",
+			ErrMessageTooLarge, len(g.text), limit)
+	}
+	for _, b := range g.attachments {
+		if len(b) > limit {
+			return fmt.Errorf("%w: an attachment of %d bytes passes the %d bytes of Engine.MaxPayload",
+				ErrMessageTooLarge, len(b), limit)
+		}
+	}
+	return nil
+}
+
 // limitError adds the sentinel of this package to a limit error of the parser.
 func limitError(err error) error {
 	switch {

@@ -21,6 +21,7 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
@@ -540,9 +541,56 @@ func TestOutboundLimits(t *testing.T) {
 		require.Empty(t, f.log.all(), "the caller has the errors")
 	})
 
-	// A message that MaxEventBytes admits and the transport does not carry.
+	// A message that MaxEventBytes admits and the engine does not carry is refused, over
+	// polling too, and the session goes on.
+	t.Run("over Engine.MaxPayload", func(t *testing.T) {
+		text := func(n int) parser.Packet { // an envelope of n bytes
+			return event(`["` + strings.Repeat("x", n-len(`2[""]`)) + `"]`)
+		}
+		binary := func(n int) parser.Packet {
+			return event(`["b",{"_placeholder":true,"num":0}]`, make([]byte, n))
+		}
+		own := []transport.Transport{&polling.Transport{}, &websocket.Transport{MaxPayload: 5 << 18}}
+		tests := []struct {
+			name   string
+			opts   Options
+			limit  int
+			client int // MaxPayload of the client, which reads more than the limit
+		}{
+			{"defaults", Options{}, 1 << 20, 4 << 20},
+			{"larger MaxEventBytes alone", Options{MaxEventBytes: 4 << 20}, 1 << 20, 4 << 20},
+			{"smaller", Options{Engine: engineio.Options{MaxPayload: 512}}, 512, 0},
+			{"both larger", Options{MaxEventBytes: 4 << 20, Engine: engineio.Options{MaxPayload: 5 << 18}}, 5 << 18, 4 << 20},
+			{"of the transport", Options{MaxEventBytes: 4 << 20, Engine: engineio.Options{Transports: own}}, 5 << 18, 4 << 20},
+		}
+		for _, tt := range tests {
+			for name, tr := range map[string]transport.Transport{
+				"websocket": &websocket.Transport{MaxPayload: tt.client}, "polling": &polling.Transport{MaxPayload: tt.client},
+			} {
+				t.Run(tt.name+" "+name, func(t *testing.T) {
+					f := start(t, tt.opts)
+					f.namespace("/")
+					p := f.dial(tr)
+					s := f.connect(p, "/")
+					require.ErrorIs(t, s.SendPacket(bg, text(tt.limit)), ErrMessageTooLarge)
+					require.ErrorIs(t, s.SendPacket(bg, binary(tt.limit+1)), ErrMessageTooLarge)
+					require.NoError(t, s.SendPacket(bg, text(tt.limit-1)))
+					require.Len(t, p.next(), tt.limit-1)
+					if tt.opts.MaxEventBytes > 0 { // else the envelope and the attachment pass it
+						require.NoError(t, s.SendPacket(bg, binary(tt.limit)))
+						require.Greater(t, len(p.next()), tt.limit)
+					}
+					require.True(t, s.Connected())
+					require.Empty(t, f.log.all(), "the caller has the errors")
+				})
+			}
+		}
+	})
+
+	// The server does not know the limit of a transport of another type.
 	t.Run("refused by the transport", func(t *testing.T) {
-		f := start(t, Options{Engine: engineio.Options{MaxPayload: 512}})
+		own := struct{ *websocket.Transport }{&websocket.Transport{MaxPayload: 512}}
+		f := start(t, Options{Engine: engineio.Options{Transports: []transport.Transport{own}}})
 		f.namespace("/")
 		p := f.dial(nil)
 		s := f.connect(p, "/")
@@ -550,7 +598,25 @@ func TestOutboundLimits(t *testing.T) {
 		require.Equal(t, "closed", p.next())
 		f.endedFor(s, "transport error")
 		require.Eventually(t, func() bool { return len(f.log.all()) == 1 }, waitFor, time.Millisecond)
-		require.Contains(t, f.log.all()[0], "WARN socketio: unhandled error err=")
+		require.Equal(t, "WARN socketio: unhandled error err="+websocket.ErrTooLarge.Error(), f.log.all()[0])
+	})
+
+	t.Run("websocket takes one message at a time", func(t *testing.T) {
+		f, g := startGated(t, Options{})
+		f.namespace("/")
+		p := f.dial(nil)
+		s := f.connect(p, "/")
+		f.queued(s.ses, 0)
+		reopen := g.shut()
+		defer reopen()
+		for range 3 {
+			require.NoError(t, s.SendPacket(bg, event(`["x"]`)))
+		}
+		f.writing(s.ses, 2)
+		reopen()
+		for range 3 {
+			require.Equal(t, `2["x"]`, p.next())
+		}
 	})
 }
 

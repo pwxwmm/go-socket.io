@@ -866,7 +866,13 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   Add fuzz/regression tests for invalid placeholders, incomplete binary messages,
   argument arity and limits; verify memory remains bounded with a stalled peer.
   Returned errors distinguish oversized messages, too many attachments and queue
-  saturation. Document every limit's option name, unit, default and zero-value
+  saturation. A message that the engine cannot carry is refused with `ErrMessageTooLarge` as
+  one over `MaxEventBytes` is, and its session stays open: `Server.encode` checks the envelope
+  with its type byte and each attachment against `Engine.MaxPayload`, whatever the transport
+  of the session, for a broadcast too (S1b). When it is zero, the `MaxPayload` of the
+  `websocket.Transport` in `Engine.Transports` applies, 1 MiB by default. Both defaults stay;
+  a raised `maxHttpBufferSize` of Node becomes `Engine.MaxPayload` and `MaxEventBytes`
+  together. Document every limit's option name, unit, default and zero-value
   semantics in the 2.0 API fixture; zero selects the bounded default, not unlimited. The
   option names are `OutboundQueueGroups`, `OutboundQueueBytes`, `HandlerQueueEvents`,
   `HandlerQueueBytes`, `MaxPendingAcks`, `MaxAttachments`, `MaxEventBytes`,
@@ -1208,7 +1214,7 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     | `Data` of a `ConnectError` that is left out | n/a | CONNECT_ERROR without `data` | no | `socketio: unhandled error` |
     | CONNECT to an unknown namespace | n/a | CONNECT_ERROR | no (no socket) | `socketio: unhandled error` |
     | a packet that closes the session with `parse error` | n/a | the session closes | no; `OnDisconnect` gets the reason | `socketio: unhandled error` |
-    | a queued message that the transport refuses, such as one over `Engine.MaxPayload` | n/a | the session closes with `transport error` | no; `OnDisconnect` gets the reason | `socketio: unhandled error` |
+    | a queued message that the transport refuses, such as one over a limit that only a transport of the application knows | n/a | the session closes with `transport error` | no; `OnDisconnect` gets the reason | `socketio: unhandled error` |
 
     The client `OnError` (2.3C) receives the same rows for its own handlers, plus a
     CONNECT_ERROR from the server; the end of a session is not an error on either side.

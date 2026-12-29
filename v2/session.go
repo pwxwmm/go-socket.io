@@ -411,8 +411,11 @@ func (ses *session) writeMessage(m payload.Packet) error {
 	if err != nil {
 		return err
 	}
-	_, err = w.Write(m.Data)
-	return errors.Join(err, w.Close())
+	if _, err = w.Write(m.Data); err != nil {
+		_ = w.Close() // returns the same error
+		return err
+	}
+	return w.Close()
 }
 
 // clip returns s when it has at most n bytes, else its longest prefix of whole characters

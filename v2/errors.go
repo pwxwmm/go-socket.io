@@ -28,7 +28,8 @@ var (
 	// ErrTooManyPendingAcks rejects an emit-with-ack past Options.MaxPendingAcks.
 	ErrTooManyPendingAcks = errors.New("socketio: too many pending acks")
 
-	// ErrMessageTooLarge rejects a message past Options.MaxEventBytes.
+	// ErrMessageTooLarge rejects a message past Options.MaxEventBytes, or one with an
+	// envelope or attachment that Options.Engine.MaxPayload does not admit.
 	ErrMessageTooLarge = errors.New("socketio: message too large")
 
 	// ErrTooManyAttachments rejects a message past Options.MaxAttachments.
