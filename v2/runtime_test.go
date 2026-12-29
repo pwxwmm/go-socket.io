@@ -172,12 +172,7 @@ var (
 )
 
 func TestConnect(t *testing.T) {
-	// A polling client that closes between two polls leaves no trace on the server until the
-	// heartbeat ends the session, so the heartbeat has to be shorter than waitFor.
-	srv, url := startServer(t, sio.Options{
-		ConnectTimeout: 300 * time.Millisecond,
-		Engine:         engineio.Options{PingInterval: 500 * time.Millisecond, PingTimeout: time.Second},
-	})
+	srv, url := startServer(t, sio.Options{ConnectTimeout: 300 * time.Millisecond})
 	type credentials struct{ Token string }
 	n := namespace(t, srv, "/auth")
 	require.NoError(t, n.Use(sio.Auth(func(_ context.Context, s *sio.Socket, c credentials) error {

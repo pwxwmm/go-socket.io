@@ -99,6 +99,11 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   upgrade, from the answer to the probe, a cancelled poll does not end the session unless a
   message was being sent on it: `UPGRADE` arrives on another connection, and the server can
   read it after the cancellation. The Node server ends the session in that order.
+- Close by the Go polling client: `Close` releases the reader and the writers at once, lets the
+  POST in flight finish, then sends `CLOSE` in a POST of its own, as the Node client does, and
+  aborts the waiting poll once that POST is answered. It waits at most one second for both
+  POSTs. It sends no `CLOSE` when the server has sent its own or when a request has failed. A
+  client that disappears without `CLOSE` while no poll waits is noticed at the ping timeout.
 - Batching: a poll response carries the packets of all writers that wait for it, in the order
   they started to wait. A writer's `Close` returns once the response is written, so one
   goroutine that writes packets one after another with `NextWriter` sends one packet per poll.

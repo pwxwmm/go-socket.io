@@ -20,6 +20,13 @@ type Opener interface {
 	Open() (transport.ConnParameters, error)
 }
 
+// SessionCloser is a client connection that has to tell the server when the session ends,
+// because closing the connection alone does not, as on polling. CloseSession also closes
+// the connection.
+type SessionCloser interface {
+	CloseSession() error
+}
+
 type client struct {
 	conn      transport.Conn
 	params    transport.ConnParameters
@@ -87,7 +94,18 @@ func (c *client) Transport() string {
 	return c.transport
 }
 
+// Close ends the session and closes the connection. On polling it waits for the packets
+// already written and for the CLOSE packet to reach the server, at most one second.
 func (c *client) Close() error {
+	c.stop()
+	if sc, ok := c.conn.(SessionCloser); ok {
+		return sc.CloseSession()
+	}
+	return c.conn.Close()
+}
+
+// stop ends the heartbeat.
+func (c *client) stop() {
 	c.closeOnce.Do(func() {
 		c.mu.Lock()
 		c.closed = true
@@ -96,7 +114,6 @@ func (c *client) Close() error {
 		}
 		c.mu.Unlock()
 	})
-	return c.conn.Close()
 }
 
 // NextReader returns the next MESSAGE and answers each PING read before it with PONG;
@@ -131,7 +148,9 @@ func (c *client) NextReader() (frame.Type, io.ReadCloser, error) {
 			continue
 
 		case packet.CLOSE:
-			if err = c.Close(); err != nil {
+			// The server has ended the session: it is not told.
+			c.stop()
+			if err = c.conn.Close(); err != nil {
 				logger.Log.Debug("engineio: close connection failed", "err", err)
 			}
 

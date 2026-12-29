@@ -359,6 +359,12 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- The Go polling client sends `CLOSE` when it closes, after the POST in flight, as the Node
+  client does; `Close` waits for both for at most one second. Before, it only aborted its
+  requests: a server with no poll waiting kept the session until the ping timeout, and a
+  message written just before `Close` could be lost.
+  `client.SessionCloser` is the interface through which the client asks its transport for it;
+  `Close` of the transport connection still drops only the connection.
 - A client that cancels its waiting poll, other than during an upgrade, ends the session with
   reason `transport error`, as on the Node server. Before, the server kept the abandoned poll:
   it took the next packet, which was lost, and every later poll of the client was refused as
