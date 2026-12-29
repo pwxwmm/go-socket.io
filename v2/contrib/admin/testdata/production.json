@@ -1,0 +1,231 @@
+{
+  "instrument": {
+    "mode": "production",
+    "serverId": "server-1",
+    "auth": {
+      "type": "basic"
+    }
+  },
+  "statsInterval": 2000,
+  "steps": [
+    {
+      "step": "admin connects with username and password",
+      "sent": [
+        {
+          "type": "CONNECT",
+          "nsp": "/admin",
+          "data": {
+            "username": "admin",
+            "password": "changeit"
+          }
+        }
+      ],
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "session",
+            "0123456789abcdef"
+          ]
+        },
+        {
+          "type": "CONNECT",
+          "nsp": "/admin",
+          "data": {
+            "sid": "sio-admin-----------"
+          }
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "config",
+            {
+              "supportedFeatures": [
+                "EMIT",
+                "JOIN",
+                "LEAVE",
+                "DISCONNECT",
+                "MJOIN",
+                "MLEAVE",
+                "MDISCONNECT",
+                "AGGREGATED_EVENTS"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "step": "statistics",
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "server_stats",
+            {
+              "serverId": "server-1",
+              "hostname": "node-a",
+              "pid": 4242,
+              "uptime": 12.345678901,
+              "clientsCount": 1,
+              "pollingClientsCount": 0,
+              "aggregatedEvents": [
+                {
+                  "timestamp": 1767225601000,
+                  "type": "rawConnection",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225601000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225601000,
+                  "type": "bytesIn",
+                  "count": 50
+                },
+                {
+                  "timestamp": 1767225601000,
+                  "type": "packetsOut",
+                  "count": 3
+                },
+                {
+                  "timestamp": 1767225601000,
+                  "type": "bytesOut",
+                  "count": 204
+                }
+              ],
+              "namespaces": [
+                {
+                  "name": "/",
+                  "socketsCount": 0
+                },
+                {
+                  "name": "/admin",
+                  "socketsCount": 1
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "step": "a client connects, joins a room, sets data and emits",
+      "received": []
+    },
+    {
+      "step": "command: disconnect one socket",
+      "sent": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "_disconnect",
+            "/",
+            false,
+            "sio-web-------------"
+          ]
+        }
+      ],
+      "received": []
+    },
+    {
+      "step": "statistics after a disconnection",
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "server_stats",
+            {
+              "serverId": "server-1",
+              "hostname": "node-a",
+              "pid": 4242,
+              "uptime": 12.345678901,
+              "clientsCount": 1,
+              "pollingClientsCount": 0,
+              "aggregatedEvents": [
+                {
+                  "timestamp": 1767225602000,
+                  "type": "packetsOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225602000,
+                  "type": "bytesOut",
+                  "count": 533
+                },
+                {
+                  "timestamp": 1767225603000,
+                  "type": "rawConnection",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225603000,
+                  "type": "packetsIn",
+                  "count": 2
+                },
+                {
+                  "timestamp": 1767225603000,
+                  "type": "bytesIn",
+                  "count": 11
+                },
+                {
+                  "timestamp": 1767225603000,
+                  "type": "packetsOut",
+                  "count": 2
+                },
+                {
+                  "timestamp": 1767225603000,
+                  "type": "bytesOut",
+                  "count": 41
+                },
+                {
+                  "timestamp": 1767225604000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225604000,
+                  "type": "bytesIn",
+                  "count": 56
+                },
+                {
+                  "timestamp": 1767225604000,
+                  "type": "packetsOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225604000,
+                  "type": "bytesOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225604000,
+                  "type": "rawDisconnection",
+                  "subType": "transport close",
+                  "count": 1
+                }
+              ],
+              "namespaces": [
+                {
+                  "name": "/",
+                  "socketsCount": 0
+                },
+                {
+                  "name": "/admin",
+                  "socketsCount": 1
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

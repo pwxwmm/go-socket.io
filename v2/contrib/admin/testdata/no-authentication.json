@@ -1,0 +1,192 @@
+{
+  "instrument": {
+    "namespaceName": "/custom",
+    "auth": false
+  },
+  "statsInterval": 2000,
+  "steps": [
+    {
+      "step": "admin connects without credentials",
+      "sent": [
+        {
+          "type": "CONNECT",
+          "nsp": "/custom"
+        }
+      ],
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/custom",
+          "data": [
+            "room_joined",
+            "/custom",
+            "sio-admin-----------",
+            "sio-admin-----------",
+            "2026-01-01T00:00:01.000Z"
+          ]
+        },
+        {
+          "type": "CONNECT",
+          "nsp": "/custom",
+          "data": {
+            "sid": "sio-admin-----------"
+          }
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/custom",
+          "data": [
+            "socket_connected",
+            {
+              "id": "sio-admin-----------",
+              "clientId": "eio-admin---",
+              "transport": "websocket",
+              "nsp": "/custom",
+              "data": {},
+              "handshake": {
+                "address": "127.0.0.1",
+                "headers": {
+                  "sec-websocket-version": "13",
+                  "sec-websocket-key": "AAAAAAAAAAAAAAAAAAAAAA==",
+                  "connection": "Upgrade",
+                  "upgrade": "websocket",
+                  "sec-websocket-extensions": "permessage-deflate; client_max_window_bits",
+                  "host": "127.0.0.1:50000"
+                },
+                "query": {
+                  "EIO": "4",
+                  "transport": "websocket"
+                },
+                "issued": 1767225601000,
+                "secure": false,
+                "time": "Thu Jan 01 2026 00:00:01 GMT+0000 (Coordinated Universal Time)",
+                "url": "/socket.io/?EIO=4&transport=websocket",
+                "xdomain": false
+              },
+              "rooms": [
+                "sio-admin-----------"
+              ]
+            },
+            "2026-01-01T00:00:01.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/custom",
+          "data": [
+            "config",
+            {
+              "supportedFeatures": [
+                "EMIT",
+                "JOIN",
+                "LEAVE",
+                "DISCONNECT",
+                "MJOIN",
+                "MLEAVE",
+                "MDISCONNECT",
+                "AGGREGATED_EVENTS",
+                "ALL_EVENTS"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/custom",
+          "data": [
+            "all_sockets",
+            [
+              {
+                "id": "sio-admin-----------",
+                "clientId": "eio-admin---",
+                "transport": "websocket",
+                "nsp": "/custom",
+                "data": {},
+                "handshake": {
+                  "address": "127.0.0.1",
+                  "headers": {
+                    "sec-websocket-version": "13",
+                    "sec-websocket-key": "AAAAAAAAAAAAAAAAAAAAAA==",
+                    "connection": "Upgrade",
+                    "upgrade": "websocket",
+                    "sec-websocket-extensions": "permessage-deflate; client_max_window_bits",
+                    "host": "127.0.0.1:50000"
+                  },
+                  "query": {
+                    "EIO": "4",
+                    "transport": "websocket"
+                  },
+                  "issued": 1767225601000,
+                  "secure": false,
+                  "time": "Thu Jan 01 2026 00:00:01 GMT+0000 (Coordinated Universal Time)",
+                  "url": "/socket.io/?EIO=4&transport=websocket",
+                  "xdomain": false
+                },
+                "rooms": [
+                  "sio-admin-----------"
+                ]
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "step": "statistics",
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/custom",
+          "data": [
+            "server_stats",
+            {
+              "serverId": "node-a",
+              "hostname": "node-a",
+              "pid": 4242,
+              "uptime": 12.345678901,
+              "clientsCount": 1,
+              "pollingClientsCount": 0,
+              "aggregatedEvents": [
+                {
+                  "timestamp": 1767225601000,
+                  "type": "rawConnection",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225601000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225601000,
+                  "type": "bytesIn",
+                  "count": 9
+                },
+                {
+                  "timestamp": 1767225601000,
+                  "type": "packetsOut",
+                  "count": 5
+                },
+                {
+                  "timestamp": 1767225601000,
+                  "type": "bytesOut",
+                  "count": 1612
+                }
+              ],
+              "namespaces": [
+                {
+                  "name": "/",
+                  "socketsCount": 0
+                },
+                {
+                  "name": "/custom",
+                  "socketsCount": 1
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

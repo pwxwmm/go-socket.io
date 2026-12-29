@@ -1,0 +1,118 @@
+{
+  "instrument": {
+    "mode": "production",
+    "readonly": true,
+    "serverId": "server-1",
+    "auth": {
+      "type": "basic"
+    }
+  },
+  "statsInterval": 2000,
+  "steps": [
+    {
+      "step": "wrong password",
+      "sent": [
+        {
+          "type": "CONNECT",
+          "nsp": "/admin",
+          "data": {
+            "username": "admin",
+            "password": "wrong"
+          }
+        }
+      ],
+      "received": [
+        {
+          "type": "CONNECT_ERROR",
+          "nsp": "/admin",
+          "data": {
+            "message": "invalid credentials"
+          }
+        }
+      ]
+    },
+    {
+      "step": "wrong username",
+      "sent": [
+        {
+          "type": "CONNECT",
+          "nsp": "/admin",
+          "data": {
+            "username": "root",
+            "password": "changeit"
+          }
+        }
+      ],
+      "received": [
+        {
+          "type": "CONNECT_ERROR",
+          "nsp": "/admin",
+          "data": {
+            "message": "invalid credentials"
+          }
+        }
+      ]
+    },
+    {
+      "step": "no credentials",
+      "sent": [
+        {
+          "type": "CONNECT",
+          "nsp": "/admin",
+          "data": {}
+        }
+      ],
+      "received": [
+        {
+          "type": "CONNECT_ERROR",
+          "nsp": "/admin",
+          "data": {
+            "message": "invalid credentials"
+          }
+        }
+      ]
+    },
+    {
+      "step": "unknown session ID",
+      "sent": [
+        {
+          "type": "CONNECT",
+          "nsp": "/admin",
+          "data": {
+            "sessionId": "ffffffffffffffff"
+          }
+        }
+      ],
+      "received": [
+        {
+          "type": "CONNECT_ERROR",
+          "nsp": "/admin",
+          "data": {
+            "message": "invalid credentials"
+          }
+        }
+      ]
+    },
+    {
+      "step": "no stored session ID, as the UI sends after its first load",
+      "sent": [
+        {
+          "type": "CONNECT",
+          "nsp": "/admin",
+          "data": {
+            "sessionId": null
+          }
+        }
+      ],
+      "received": [
+        {
+          "type": "CONNECT_ERROR",
+          "nsp": "/admin",
+          "data": {
+            "message": "invalid credentials"
+          }
+        }
+      ]
+    }
+  ]
+}

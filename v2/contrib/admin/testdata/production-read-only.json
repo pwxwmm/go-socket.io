@@ -1,0 +1,101 @@
+{
+  "instrument": {
+    "mode": "production",
+    "readonly": true,
+    "serverId": "server-1",
+    "auth": {
+      "type": "basic"
+    }
+  },
+  "statsInterval": 2000,
+  "steps": [
+    {
+      "step": "admin connects with username and password",
+      "sent": [
+        {
+          "type": "CONNECT",
+          "nsp": "/admin",
+          "data": {
+            "username": "admin",
+            "password": "changeit"
+          }
+        }
+      ],
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "session",
+            "0123456789abcdef"
+          ]
+        },
+        {
+          "type": "CONNECT",
+          "nsp": "/admin",
+          "data": {
+            "sid": "sio-admin-----------"
+          }
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "config",
+            {
+              "supportedFeatures": [
+                "AGGREGATED_EVENTS"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "step": "commands have no effect",
+      "sent": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "join",
+            "/",
+            "green",
+            "sio-web-------------"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "leave",
+            "/",
+            "sio-web-------------",
+            "sio-web-------------"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "emit",
+            "/",
+            "sio-web-------------",
+            "notice"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "_disconnect",
+            "/",
+            false,
+            "sio-web-------------"
+          ]
+        }
+      ],
+      "received": []
+    }
+  ]
+}

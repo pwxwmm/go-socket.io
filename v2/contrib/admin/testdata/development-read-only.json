@@ -1,0 +1,312 @@
+{
+  "instrument": {
+    "mode": "development",
+    "readonly": true,
+    "serverId": "server-1",
+    "auth": {
+      "type": "basic"
+    }
+  },
+  "statsInterval": 2000,
+  "steps": [
+    {
+      "step": "admin connects with username and password",
+      "sent": [
+        {
+          "type": "CONNECT",
+          "nsp": "/admin",
+          "data": {
+            "username": "admin",
+            "password": "changeit"
+          }
+        }
+      ],
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "session",
+            "0123456789abcdef"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_joined",
+            "/admin",
+            "sio-admin-----------",
+            "sio-admin-----------",
+            "2026-01-01T00:00:01.000Z"
+          ]
+        },
+        {
+          "type": "CONNECT",
+          "nsp": "/admin",
+          "data": {
+            "sid": "sio-admin-----------"
+          }
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "socket_connected",
+            {
+              "id": "sio-admin-----------",
+              "clientId": "eio-admin---",
+              "transport": "websocket",
+              "nsp": "/admin",
+              "data": {},
+              "handshake": {
+                "address": "127.0.0.1",
+                "headers": {
+                  "sec-websocket-version": "13",
+                  "sec-websocket-key": "AAAAAAAAAAAAAAAAAAAAAA==",
+                  "connection": "Upgrade",
+                  "upgrade": "websocket",
+                  "sec-websocket-extensions": "permessage-deflate; client_max_window_bits",
+                  "host": "127.0.0.1:50000"
+                },
+                "query": {
+                  "EIO": "4",
+                  "transport": "websocket"
+                },
+                "issued": 1767225601000,
+                "secure": false,
+                "time": "Thu Jan 01 2026 00:00:01 GMT+0000 (Coordinated Universal Time)",
+                "url": "/socket.io/?EIO=4&transport=websocket",
+                "xdomain": false
+              },
+              "rooms": [
+                "sio-admin-----------"
+              ]
+            },
+            "2026-01-01T00:00:01.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "config",
+            {
+              "supportedFeatures": [
+                "AGGREGATED_EVENTS",
+                "ALL_EVENTS"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "all_sockets",
+            [
+              {
+                "id": "sio-web-------------",
+                "clientId": "eio-web-----",
+                "transport": "websocket",
+                "nsp": "/",
+                "data": {},
+                "handshake": {
+                  "address": "127.0.0.1",
+                  "headers": {
+                    "sec-websocket-version": "13",
+                    "sec-websocket-key": "AAAAAAAAAAAAAAAAAAAAAA==",
+                    "connection": "Upgrade",
+                    "upgrade": "websocket",
+                    "sec-websocket-extensions": "permessage-deflate; client_max_window_bits",
+                    "host": "127.0.0.1:50000"
+                  },
+                  "query": {
+                    "EIO": "4",
+                    "transport": "websocket"
+                  },
+                  "issued": 1767225600000,
+                  "secure": false,
+                  "time": "Thu Jan 01 2026 00:00:00 GMT+0000 (Coordinated Universal Time)",
+                  "url": "/socket.io/?EIO=4&transport=websocket",
+                  "xdomain": false
+                },
+                "rooms": [
+                  "sio-web-------------"
+                ]
+              },
+              {
+                "id": "sio-admin-----------",
+                "clientId": "eio-admin---",
+                "transport": "websocket",
+                "nsp": "/admin",
+                "data": {},
+                "handshake": {
+                  "address": "127.0.0.1",
+                  "headers": {
+                    "sec-websocket-version": "13",
+                    "sec-websocket-key": "AAAAAAAAAAAAAAAAAAAAAA==",
+                    "connection": "Upgrade",
+                    "upgrade": "websocket",
+                    "sec-websocket-extensions": "permessage-deflate; client_max_window_bits",
+                    "host": "127.0.0.1:50000"
+                  },
+                  "query": {
+                    "EIO": "4",
+                    "transport": "websocket"
+                  },
+                  "issued": 1767225601000,
+                  "secure": false,
+                  "time": "Thu Jan 01 2026 00:00:01 GMT+0000 (Coordinated Universal Time)",
+                  "url": "/socket.io/?EIO=4&transport=websocket",
+                  "xdomain": false
+                },
+                "rooms": [
+                  "sio-admin-----------"
+                ]
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "step": "commands have no effect",
+      "sent": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "join",
+            "/",
+            "green",
+            "sio-web-------------"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "leave",
+            "/",
+            "sio-web-------------",
+            "sio-web-------------"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "emit",
+            "/",
+            "sio-web-------------",
+            "notice"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "_disconnect",
+            "/",
+            false,
+            "sio-web-------------"
+          ]
+        }
+      ],
+      "received": []
+    },
+    {
+      "step": "statistics",
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "server_stats",
+            {
+              "serverId": "server-1",
+              "hostname": "node-a",
+              "pid": 4242,
+              "uptime": 12.345678901,
+              "clientsCount": 2,
+              "pollingClientsCount": 0,
+              "aggregatedEvents": [
+                {
+                  "timestamp": 1767225600000,
+                  "type": "rawConnection",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225600000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225600000,
+                  "type": "bytesIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225600000,
+                  "type": "packetsOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225600000,
+                  "type": "bytesOut",
+                  "count": 31
+                },
+                {
+                  "timestamp": 1767225601000,
+                  "type": "rawConnection",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225601000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225601000,
+                  "type": "bytesIn",
+                  "count": 50
+                },
+                {
+                  "timestamp": 1767225601000,
+                  "type": "packetsOut",
+                  "count": 6
+                },
+                {
+                  "timestamp": 1767225601000,
+                  "type": "bytesOut",
+                  "count": 2191
+                },
+                {
+                  "timestamp": 1767225602000,
+                  "type": "packetsIn",
+                  "count": 4
+                },
+                {
+                  "timestamp": 1767225602000,
+                  "type": "bytesIn",
+                  "count": 226
+                }
+              ],
+              "namespaces": [
+                {
+                  "name": "/",
+                  "socketsCount": 1
+                },
+                {
+                  "name": "/admin",
+                  "socketsCount": 1
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
