@@ -63,10 +63,11 @@ cover:
 # from the v2 root package (v1 is the module at the repository root), so they are not built
 # or tested until stage 2.5D migrates them. The check that
 # every chat.go is identical to _examples/default-http/chat.go still runs, on the files
-# only.
+# only. The tracing example is written against the v2 API and has no chat.go: it is vetted.
 .PHONY: examples
 examples:
-	@set -e; for d in $(EXAMPLES); do cmp $$d/chat.go _examples/default-http/chat.go; done
+	@set -e; for d in $(filter-out _examples/observability,$(EXAMPLES)); do cmp $$d/chat.go _examples/default-http/chat.go; done
+	cd _examples/observability && go vet ./...
 
 # The package graph check of docs/API.md: no import cycle and the layering of the
 # roadmap (the root never imports adapter/, adaptertest/, client/, contrib/ or
