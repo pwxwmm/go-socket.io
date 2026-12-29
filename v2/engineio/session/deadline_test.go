@@ -27,14 +27,23 @@ func TestSessionHeartbeatSetsNoWriteDeadline(t *testing.T) {
 }
 
 // TestSessionDeadlineClassification: once the heartbeat's read deadline has passed while
-// no PING is outstanding, a failed read closes the session as "ping timeout" and a failed
-// write as "transport error": a write is bounded by the transport, not by the heartbeat.
+// no PING is outstanding, a failed read closes the session as "ping timeout", also when
+// it finds the peer gone, and a failed write as "transport error": a write is bounded by the
+// transport, not by the heartbeat.
 func TestSessionDeadlineClassification(t *testing.T) {
 	for _, tc := range []struct {
 		name, reason string
 		fail         func(t *testing.T, s *Session, conn *peerConn)
 	}{
 		{"read", "ping timeout", func(t *testing.T, s *Session, conn *peerConn) {
+			_ = conn.Close()
+			_, _, err := s.NextReader()
+			require.Error(t, err)
+		}},
+		{"read, peer gone", "ping timeout", func(t *testing.T, s *Session, conn *peerConn) {
+			s.upgradeLocker.Lock()
+			s.conn = gonePeer{conn}
+			s.upgradeLocker.Unlock()
 			_ = conn.Close()
 			_, _, err := s.NextReader()
 			require.Error(t, err)

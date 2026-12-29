@@ -140,6 +140,15 @@ func TestPeerClose(t *testing.T) {
 			p.send(t, ws.NewCloseFrame(bytes.Clone(normal)))
 		}},
 		{"FIN", closed, engineio.Options{}, func(t *testing.T, p wsPeer, _ engineio.Conn) { require.NoError(t, p.CloseWrite()) }},
+		{"FIN while the server writes and the peer reads", closed, engineio.Options{}, func(t *testing.T, p wsPeer, conn engineio.Conn) {
+			for range 4 {
+				go func() { _ = writeUntilError(conn, 100) }()
+			}
+			_, err := io.CopyN(io.Discard, p.r, 10_000) // the writers run
+			require.NoError(t, err)
+			require.NoError(t, p.CloseWrite())
+			_, _ = io.Copy(io.Discard, p.r)
+		}},
 		{"FIN inside a frame", closed, engineio.Options{}, cut(ws.OpText)},
 		{"FIN inside a close frame", closed, engineio.Options{}, cut(ws.OpClose)},
 		{"FIN inside a close frame between fragments", closed, engineio.Options{}, cut(ws.OpClose, fragment)},
@@ -154,7 +163,7 @@ func TestPeerClose(t *testing.T) {
 		{"message above MaxPayload", failed, engineio.Options{MaxPayload: 200}, send(ws.NewTextFrame(bytes.Repeat([]byte("4"), 201)))},
 		{"unknown packet type", failed, engineio.Options{}, send(ws.NewTextFrame([]byte("x")))},
 		{"Engine.IO PING of the client", failed, engineio.Options{}, send(ws.NewTextFrame([]byte("2")))},
-		{"no PONG", "ping timeout", engineio.Options{PingInterval: 50 * time.Millisecond, PingTimeout: 50 * time.Millisecond}, send()},
+		{"no PONG", "ping timeout", engineio.Options{PingInterval: 100 * time.Millisecond, PingTimeout: 100 * time.Millisecond}, send()},
 
 		// These return once a write has failed; the test reads only then (see below).
 		{"write on a lost connection" + unread, failed, engineio.Options{}, func(t *testing.T, p wsPeer, conn engineio.Conn) {
