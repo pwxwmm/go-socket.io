@@ -137,7 +137,7 @@ SN and S5 are the server part of 2.5T.
 | --- | --- | --- | --- | --- | --- |
 | 2D-E | S0E | instance loggers in Engine.IO: server, sessions, transports, packet codec, `client.Dialer` | `engineio/` | none | 250/500 |
 | 2D-R | S2, S3, S4, 2D-E | root precedence, `Namespace.Logger`, the logger gate of 2.4 on two servers and two Engine.IO clients, without its OTel wrapper part | `server.go` and `namespace.go` (logger only), new `logger_instance_test.go` | the precedence of `NewServer` | 40/350 |
-| 2.4E | 2D-E | the 11 Engine.IO hooks, `ChainHooks`, `LoggingHooks`, the redactor type, `PacketInfo.Preview` and `Bytes` | `engineio/`, new `engineio/observe.go`, new `docs/OBSERVABILITY.md` (Engine.IO part) | `engineio/observe.go`, `observe_test.go`, the `Observer` of `session/observer.go`, the upgrade errors of `session.go` | 550/900 |
+| 2.4E | 2D-E | the 11 Engine.IO hooks, `ChainHooks`, `LoggingHooks`, the redactor type, which can leave a preview empty, `PacketInfo.Preview` and `Bytes` | `engineio/`, new `engineio/observe.go`, new `docs/OBSERVABILITY.md` (Engine.IO part) | `engineio/observe.go`, `observe_test.go`, the `Observer` of `session/observer.go`, the upgrade errors of `session.go` | 550/900 |
 | 2.4S | 2D-R, S5, 2.4E | the 16 Socket.IO hooks, `ChainHooks`, `LoggingHooks`, the Socket.IO redactor, disconnect-reason constants, removal of the inline boundary records, the hooks and the record of a handshake refused with 503 after `Shutdown` began | `options.go`, new `hooks.go`, the fire points in every root file, `bench_test.go`, `docs/OBSERVABILITY.md` | the hook calls of `session.go`, `socket.go`, `dispatch.go`, `namespace.go` and `Hooks.withDefaults` | 500/1100 |
 | 2.4O-A | 2.4E | module, CI job and classifier entry, traces, metrics, `NewSlogHandler`; tests call the hooks directly | `contrib/otel/`, `Makefile`, `.github/` | `contrib/otel/`, `make contrib`, the `contrib-v2` job and its classifier entry | 450/900 |
 | 2.4O-B | 2.4S, 2.4O-A | the bridge on a live server, the OTel wrapper part of the logger gate, overhead benchmarks, `_examples/observability` with collector and `/metrics` | `_examples/observability/`, `contrib/otel/*_test.go`, `docs/OBSERVABILITY.md` | `_examples/observability/` | 200/300 |
@@ -146,7 +146,7 @@ SN and S5 are the server part of 2.5T.
 | --- | --- | --- |
 | 2D-E | `go test -race -run '^TestInstanceLogger' ./engineio/...` | a rejected handshake, a malformed poll and frame, a failed upgrade and a failed dial reach only the logger of their instance; caller options and transports are unchanged; nil follows a later `slog.SetDefault` |
 | 2D-R | `go test -race -run '^TestInstanceLogger' .` | the logger gate of 2.4 passes, except its OTel wrapper sentence (2.4O-B) and the Go client cases (2.3C) |
-| 2.4E | `go test -race -run '^(TestHandshakeEndsExactlyOnce\|TestSessionGaugeAcrossUpgrade\|TestChainHooksOrder\|TestNilHooks\|TestPreviewDisabledNoAlloc)$' ./engineio/...` | every Engine.IO row of the lifecycle table has one start and one terminal call on success and on each failure; `PacketRead` and `PacketWrite` fire for every packet on both transports, batches included, with `Bytes` as 2.4 defines it for text and binary; `CLAUDE.md` has the ownership row of `docs/OBSERVABILITY.md` and `v2/README.md` its link |
+| 2.4E | `go test -race -run '^(TestHandshakeEndsExactlyOnce\|TestSessionGaugeAcrossUpgrade\|TestChainHooksOrder\|TestNilHooks\|TestPreviewDisabledNoAlloc)$' ./engineio/...` | every Engine.IO row of the lifecycle table has one start and one terminal call on success and on each failure; `PacketRead` and `PacketWrite` fire for every packet on both transports, batches included, with `Bytes` as 2.4 defines it for text and binary; a payload for which the redactor returns nothing has an empty `Preview` and its true `Bytes`; `CLAUDE.md` has the ownership row of `docs/OBSERVABILITY.md` and `v2/README.md` its link |
 | 2.4S | `go test -race -run '^(TestHooksCoverEveryHookPoint\|TestObservabilityDocLists\|TestMessageQueuedCountsOnce\|TestAdapterSpanLifecycle\|TestEmitWithAckEndsOnDisconnect\|TestEmitWithAckTimeout\|TestSessionContextPropagates\|TestChainHooksOrder\|TestNilHooks\|TestNoBadKeyAttrs\|TestRefusedHandshakeHooks)$' .` and `go test -run '^$' -bench '^BenchmarkEventDispatch$' -benchmem -count 10 .` | the root part of the 2.4 DoD holds; the benchmark has the sub-benchmarks `logging-hooks-at-error` and `recording-hooks` beside `no-hooks`, whose `benchstat` against the S5 baseline shows 0 added allocs/op and at most 2% more time; `TestNoBadKeyAttrs` covers the Engine.IO records too; `TestHooksCoverEveryHookPoint` shows no `Disconnect` call for a socket whose `OnDisconnect` ran without a queued CONNECT ack; a recording hook and a log handler that call `Rooms` and `Emit` of the socket they report return, since none runs under a lock (2.3 *No application code under a lock*) |
 | 2.4O-A | `make contrib` and `! go mod graph \| grep go.opentelemetry.io` in the root module | `TestSpans`, `TestInstruments`, `TestMetricAttributesBounded`, `TestHandshakeParentsUnderMiddlewareSpan` and `TestSlogHandlerAddsTraceID` pass; the root module graph has no `go.opentelemetry.io` |
 | 2.4O-B | `make contrib examples` and, in `contrib/otel/`, `go test -run '^$' -bench '^BenchmarkEventDispatchOtel$' -benchmem -count 10 .` | the acceptance of 2.4 passes in the browser; `TestInstanceLoggerOTel` composes the handlers of two servers with the OTel wrapper and finds the trace and span IDs; `BenchmarkEventDispatchOtel/noop` is within its bound; `v2/README.md` links the example |
@@ -157,17 +157,17 @@ they differ from this table, 5L-A wins.
 | Stage | After | Content | Owned files | Budget |
 | --- | --- | --- | --- | --- |
 | B1 | 5L-A, 2.4S | `Server.Observe`, `Server.Snapshot`, `Server.Namespaces`, `Socket.Snapshot`, the synchronization boundary around the functions of 2.3 *Membership and data have one path*, event arguments on request | new root `observer.go`; `server.go`, `namespace.go`, `socket.go`, `session.go`, `connect.go`, `dispatch.go`, `local.go`, `data.go`, `rooms.go` | 500/1000 |
-| B2 | 5L-A, 2.4S | `SocketCommander` of the memory adapter, `Namespace.Commands`, `LocalCommander`; `Socket.Flush`, `Socket.Abort`, `BroadcastOperator.SendPacket` | `adapter.go`, `adapter_memory_test.go`, `outbound.go`, new root `commands.go` | 300/650 |
-| B3 | 5L-A, 2D-R, 2.4O-A | admin module: `Instrument`, `Start`, authentication, session store, read-only mode, `config`, `server_stats` without `namespaces`; module CI | new `contrib/admin/`, `Makefile`, `.github/` | 600/1000 |
-| B4 | B1, B2, B3 | `namespaces` of `server_stats`; development mode: `all_sockets`, live updates, event arguments with redaction, commands, bounded queues, `Admin.Close` | `contrib/admin/` | 650/1250 |
+| B2 | 5L-A, 2.4S | `SocketCommander` of the memory adapter, `Namespace.Commands`, `LocalCommander`; `Socket.Flush`, `BroadcastOperator.SendPacket` | `adapter.go`, `adapter_memory_test.go`, `outbound.go`, new root `commands.go` | 300/650 |
+| B3 | 5L-A, 2D-R, 2.4O-A | `MemoryAdapter`, the exported default factory that `Instrument` wraps; admin module: `Instrument`, `Start`, authentication, session store, read-only mode, `config` without the command features, `server_stats` without `namespaces`; module CI | new root `memory.go` (`MemoryAdapter` only), new `contrib/admin/`, `Makefile`, `.github/` | 600/1000 |
+| B4 | B1, B2, B3 | `namespaces` of `server_stats`; commands and their features in `config`; the exclusion of the admin namespace from previews; development mode: `all_sockets`, live updates, event arguments with redaction, bounded queues and views, synchronization after an overflow; `Admin.Close` | `contrib/admin/` | 650/1250 |
 | B5 | B4, 2.4O-B | `_examples/admin` with the pinned UI, browser tests, `docs/ADMIN_UI.md`, `contrib/admin/README.md`, the `CLAUDE.md` rows and the README link of item 6, benchmarks | `_examples/admin/`, `contrib/admin/browsertest/`, new `contrib/admin/bench_test.go`, `docs/`, `Makefile`, `.github/` | 250/700 |
 
 | Stage | Command of the DoD | Accepted when |
 | --- | --- | --- |
-| B1 | `go test -race -run '^TestObserver' .` and `go test -run '^$' -bench '^BenchmarkEventDispatch$' -benchmem -count 10 .` | replaying the updates after the watermark over the snapshot gives the final state while sockets connect, join and leave; with an observer registered, the two `MarshalJSON` cases of S3 pass; `benchstat` of `BenchmarkEventDispatch/no-hooks` against the 2.4S result shows 0 added allocs/op for an unused observer |
-| B2 | `go test -race -run '^(TestMemoryAdapter\|TestCommands)' .` | the local cases of the three commands pass with room union and exclusions; a disconnect with and without transport close reaches `OnDisconnect` once; after `Abort` the client gets no DISCONNECT and reconnects; `Flush` returns when the messages before it are written |
-| B3 | `make contrib` | the 5L-A fixtures of `config`, `session` and `server_stats`, its `namespaces` excepted, match; wrong, missing and expired credentials are refused; read-only refuses commands on the server; two servers keep their records apart |
-| B4 | `make contrib` | the 5L-A fixtures of `server_stats` and of every development event match, binary and dates included; events of the admin namespace are not observed; a stalled admin client is ended, its drops are counted and no application socket waits; no goroutine remains |
+| B1 | `go test -race -run '^TestObserver' .` and `go test -run '^$' -bench '^(BenchmarkEventDispatch\|BenchmarkServerSnapshot)$' -benchmem -count 10 .` | replaying the updates after the watermark over the snapshot gives the final state while sockets connect, join and leave; the last observer stops and the first one registers under the same churn without a deadlock; `BenchmarkServerSnapshot` records the pause of ADMIN_UI.md, *Verification*; with an observer registered, the two `MarshalJSON` cases of S3 pass; `benchstat` of `BenchmarkEventDispatch/no-hooks` against the 2.4S result shows 0 added allocs/op for an unused observer |
+| B2 | `go test -race -run '^(TestMemoryAdapter\|TestCommands)' .` | the local cases of the three commands pass with room union and exclusions; a disconnect with and without transport close reaches `OnDisconnect` once; `Flush` returns when the messages before it are written |
+| B3 | `make contrib` and, from `v2/`, `go test -race -run '^TestMemoryAdapterWrapped$' .` | a factory that registers middleware and `OnRaw` and returns the result of `MemoryAdapter` gives a working namespace; the 5L-A fixtures of `config` in read-only mode, `session` and `server_stats`, its `namespaces` excepted, match; a client that sends CONNECT without credentials while the namespace is created is refused and runs no command; wrong, missing and expired credentials are refused; read-only refuses commands on the server; two servers keep their records apart |
+| B4 | `make contrib` | the 5L-A fixtures of `config`, `server_stats` and every development event match, binary and dates included; events of the admin namespace are not observed, and with previews on its packets have none; after a queue overflow the drops are counted, the view is marked as stale and synchronized again on the same connection after the wait, and no application socket waits; a client that reads nothing ends with `ping timeout`; no goroutine remains |
 | B5 | `make contrib examples admin-browser` (the last target is added by this stage) and, in `contrib/admin/`, `go test -run '^$' -bench '^BenchmarkAdmin$' -benchmem -count 10 .` | the DoD and the acceptance of 5L pass on polling, websocket and the upgrade; the example, whose page is JavaScript, needs no Go client; `BenchmarkAdmin/disabled`, `/production` and `/development` run the same server workload and their results are recorded |
 
 ## Stage 2. Socket.IO protocol v5 over Engine.IO protocol v4 (tag `v2.0.0`)
@@ -656,6 +656,14 @@ owns its root test; 4b reproduces the broker cases.
   proves: one Redis master covers every peer, but a NATS flush does not show that other
   servers of a cluster, gateway or leafnode link have the interest, so a peer's
   broadcast right after construction can be missed there (4b `adapters/nats`).
+- *Registration in the factory:* a factory may register middleware, the callbacks of 2.3 and
+  handlers on the namespace it receives. They are in force for the first CONNECT, because
+  the namespace accepts one only after its factory returned, and they are gone with the
+  namespace when the factory fails. Registering neither calls `Server.Namespace` nor sends:
+  a factory does not call `Server.Namespace` for the name it builds, which would wait for
+  itself, and does not broadcast on the namespace before it returned, because the namespace
+  has no adapter until then. SC and S1b accept the registrations on a namespace that is not
+  registered yet; `admin.Instrument` (Stage 5) uses it.
 - *Shutdown:* `Shutdown` and `Close` cancel the factory context when they begin;
   `Shutdown` waits for factory calls in progress, callers or not, until its deadline,
   `Close` does not wait. The server decides between registering and closing a returned
@@ -1688,6 +1696,11 @@ payload redactor. The redactor type and its `engineio.Options` field are defined
 by 2.4E, because the boundary hands unredacted packet bytes to a trusted component and
 follows from the fire points; the 2.0 skeleton declares only `PayloadPreviewBytes` (0 to
 256) and `PacketInfo.Preview`. Callback retention rules and disabled-capture behaviour are tested.
+The redactor can leave a preview empty. `socketio.Options.PreviewExclude`, a list of namespace
+names added by 2.4S, uses that: the Socket.IO redactor leaves the previews of all packets of
+these namespaces empty in both directions, attachments included. Engine.IO knows no namespace,
+so 2.4E defines the redactor only. `admin.Instrument` adds the admin namespace, whose
+`session` event carries a credential.
 Keep preview collection disabled when no redactor is configured; enabling TRACE
 alone never enables v2 payload capture; v1 never logs payloads.
 
@@ -2505,9 +2518,13 @@ Node is a compatibility-test dependency, not a Go server runtime dependency.
    pinned UI and Node package. Node failure detection marks its sockets stale and
    removes them through supported UI events; do not rely only on missing stats.
 2. **Admin namespace and authentication.** Provide `admin.Instrument`, called before
-   `NewServer` because hooks are fixed there, and `Admin.Start` after it, with a
-   configurable namespace (default `/admin`), unique `serverId`, authentication,
-   session store, mode and read-only option. Accept `username`/`password` or
+   `NewServer` because hooks are fixed there and because it wraps the adapter factory, which
+   registers the authentication before the namespace accepts a CONNECT (2.2 *Registration in
+   the factory*), and `Admin.Start` after it, with a
+   configurable namespace (default `/admin`), `serverId`, authentication,
+   session store, mode and read-only option. `serverId` defaults to the host name, so that a
+   restarted server keeps its entry in the UI, which counts every ID it has seen; servers that
+   would share a host name need an explicit one each. Accept `username`/`password` or
    `sessionId` in the namespace handshake auth; emit `session` for session reuse.
    Require configured authentication or explicit opt-out. Default to read-only;
    enforce it on the server as well as in advertised features. Support a shared
@@ -2543,11 +2560,12 @@ Node is a compatibility-test dependency, not a Go server runtime dependency.
 5. **Bounded delivery and shutdown.** Hooks only record or enqueue observations;
    they never emit or block on the UI. Separate workers send updates through queues
    bounded by both record count and bytes per admin consumer, including initial-sync
-   buffering. Define and test overflow handling: count dropped updates and
-   terminate the slow admin connection so reconnect obtains a fresh snapshot rather
-   than silently retaining stale state. The root adds for this `Socket.Flush`, which waits until
-   the messages queued before it are written, and `Socket.Abort`, which closes the session
-   without a DISCONNECT, because the UI does not reconnect after one; and for the commands
+   buffering. Define and test overflow handling: count dropped updates, mark the view as
+   stale and send a fresh snapshot on the same connection after a wait that grows with each
+   overflow, rather than silently retaining stale state. The UI replaces its state on every
+   `all_sockets`, so the connection stays. The number of sockets in a view and of development
+   clients is bounded too. The root adds for this `Socket.Flush`, which waits until
+   the messages queued before it are written; and for the commands
    `BroadcastOperator.SendPacket` and `LocalCommander`. Cap payload capture size, stop
    workers and
    tickers on close, and release observers. Benchmark disabled instrumentation,
@@ -2591,7 +2609,8 @@ version it needs are tagged:
 - the session-store interface: context-aware, error-returning, with session expiry,
   so a shared store can implement it;
 - the root snapshot and watermark types: comparable and monotonic per server
-  instance; the admin module maps them to `serverId`;
+  instance; between nodes 5C qualifies them with an identity of each start, not with
+  `serverId`, which survives a restart;
 - the exact `supportedFeatures` list advertised with the memory adapter for each
   mode and the read-only setting, taken from the pinned instrumentation.
 

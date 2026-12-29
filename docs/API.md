@@ -230,7 +230,7 @@ defined by the stage named; all are additions to the frozen declarations.
 
 | Item | Defined by |
 | --- | --- |
-| Payload preview redaction: the `engineio` redactor type and its `Options` field | 2.4E, with the Socket.IO supplier in 2.4S |
+| Payload preview redaction: the `engineio` redactor type and its `Options` field | 2.4E, with the Socket.IO supplier and `socketio.Options.PreviewExclude` in 2.4S |
 | Binding a codec to an event descriptor; constructors without handler reflection | 2.3S |
 | Lifecycle context of `Namespace` | 2.3S |
 | `engineio.Lifecycle`, the optional interface of `engineio.Conn` with the session context, the close reasons and the handshake request, and the type `HandshakeRequest`, declared in `engineio/session` with an alias in `engineio` ([ROADMAP 2.0](ROADMAP.md#20-generic-api-and-lifecycle-contract)) | 2.3S (S0E) |
@@ -242,7 +242,7 @@ defined by the stage named; all are additions to the frozen declarations.
 | Behaviour of `ChainHooks` and `LoggingHooks`, and every hook fire point | 2.4E and 2.4S |
 | The in-memory adapter and the runtime behind every declaration | 2.2, 2.1 to 2.4 |
 | `client/`, with the v1 names of ROADMAP 2.3 *v1 continuity*: `New`, the v1 `With*` options except `WithPerMessageDeflate`, with `WithAuth` and the reconnection options, `Client.Connect`, `Client.Close`, `Client.OnConnect`, `Client.OnDisconnect`, `Client.OnError` and the reconnect callbacks; `*Client` implements `ClientRegistration` | 2.3C |
-| The root additions of the Admin UI: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces`, `Socket.Snapshot`, `Socket.Flush`, `Socket.Abort`, `BroadcastOperator.SendPacket`, `Namespace.Commands`, `SocketCommander`, `LocalCommander` and their types; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract | 5L-B (B1, B2) |
+| The root additions of the Admin UI: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces`, `Socket.Snapshot`, `Socket.Flush`, `BroadcastOperator.SendPacket`, `Namespace.Commands`, `SocketCommander`, `LocalCommander` and their types, and `MemoryAdapter`; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract | 5L-B (B1, B2; `MemoryAdapter` B3) |
 | The legacy fields of `engineio.Options` outside the two above, including `WriteBufferSize` | 2.1 |
 | `parser.Format` with `FormatJSON` (the zero value) and `FormatMessagePack`, `parser.EncodeMessagePack` and `parser.DecodeMessagePack`; the field `Options.Parser` and the client option `WithParser` ([ROADMAP 2.3M](ROADMAP.md#23m-opt-in-messagepack-parser)) | 2.3M, after M3A |
 
