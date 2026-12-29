@@ -1254,3 +1254,32 @@ func TestClip(t *testing.T) {
 		require.Equal(t, tt.want, clip(tt.in, tt.n))
 	}
 }
+
+// TestLogHandlerCallsServer: a log handler that gets the record of a lost connection can
+// call the server and its sockets, since no lock is held.
+func TestLogHandlerCallsServer(t *testing.T) {
+	calls := map[string]func(f *fixture, s *Socket) error{
+		"Close": func(f *fixture, _ *Socket) error { return f.srv.Close() },
+		// The queue is full, so the call ends the session whose record is handled.
+		"SendPacket": func(_ *fixture, s *Socket) error {
+			err := s.SendPacket(bg, event(`["over"]`))
+			if errors.Is(err, ErrWriteBufferFull) || errors.Is(err, ErrSocketClosed) {
+				return nil
+			}
+			return fmt.Errorf("SendPacket on a lost session: %w", err)
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, Options{OutboundQueueGroups: 1})
+			f.namespace("/")
+			p, s := f.connectPoller()
+			require.NoError(t, s.SendPacket(bg, event(`["fills the queue"]`)))
+			returned := make(chan error, 1)
+			f.log.watch("engineio: session close", func() { returned <- call(f, s) })
+			p.post("1") // Engine.IO CLOSE
+			require.NoError(t, receive(t, returned))
+			receive(t, s.Context().Done())
+		})
+	}
+}

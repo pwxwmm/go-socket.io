@@ -42,6 +42,8 @@ import (
 // The server calls the handler of Logger while it holds none of its locks, but also on the
 // goroutine that reads the connection of a client. A handler that blocks delays the
 // heartbeat of that client, whose session can end with "ping timeout".
+// A handler can call the server and its sockets, but a Shutdown called from it can wait for
+// the session whose record it handles, until its ctx ends.
 type Options struct {
 	Logger                *slog.Logger
 	Engine                engineio.Options
