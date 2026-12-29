@@ -425,7 +425,9 @@ peer against the WebSocket transport when its dependencies are installed.
   response, in order; a failed write, a cancelled and an overlapping poll, a passed deadline
   and `Close` give a batch the error of a single writer and leave no goroutine; an upgrade
   under continuous batches loses, repeats and reorders nothing, in a directed and a random
-  test; other writers never split a batch, also one over the write limit;
+  test, also when the pause of the upgrade ends a batch before the switch; other writers never
+  split a batch, also one over the write limit; a caller that overwrites the data as soon as
+  `WriteBatch` returns changes no response;
   `BenchmarkPollingMessages` compares 100 `NextWriter` calls with one batch.
 - **Close of the Go polling client.** Closing the connection alone does not end the session: a
   server with no poll waiting keeps it until the ping timeout. `Close` of the client therefore

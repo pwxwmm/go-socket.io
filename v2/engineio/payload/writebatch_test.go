@@ -241,6 +241,41 @@ func TestWriteBatchFailurePartial(t *testing.T) {
 	}
 }
 
+// TestWriteBatchTakesOnce: WriteBatch calls take once, however the batch ends, and not at all
+// when no FlushOut accepts it.
+func TestWriteBatchTakesOnce(t *testing.T) {
+	flush := func(p *Payload) { _ = p.FlushOut(io.Discard) }
+	for _, tc := range []struct {
+		name  string
+		batch []Packet
+		run   func(p *Payload)
+		want  int
+	}{
+		{"one body", messages("a", "b"), flush, 1},
+		{"three bodies", messages("a", "b", "c", "d", "e"), func(p *Payload) { flush(p); flush(p); flush(p) }, 1},
+		{"nothing taken", nil, func(p *Payload) { go flush(p) }, 1},
+		{"invalid", messages("\x1e"), func(p *Payload) { go flush(p) }, 1},
+		{"paused after a body", messages("a", "b", "c"), func(p *Payload) { flush(p); p.Pause() }, 1},
+		{"closed after a body", messages("a", "b", "c"), func(p *Payload) { flush(p); _ = p.Close() }, 1},
+		{"failed write", messages("a"), func(p *Payload) { _ = p.FlushOut(failingWriter{io.ErrClosedPipe}) }, 1},
+		{"paused before", messages("a"), (*Payload).Pause, 0},
+		{"closed before", messages("a"), func(p *Payload) { _ = p.Close() }, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := New(0, 5) // two packets in a body
+				defer func() { _ = p.Close() }()
+				takes := 0
+				res := batchAsync(p, func() []Packet { takes++; return tc.batch })
+				synctest.Wait()
+				tc.run(p)
+				<-res
+				require.Equal(t, tc.want, takes)
+			})
+		})
+	}
+}
+
 // TestWriteBatchTakePanics: a take that panics or ends its goroutine gives the poll back, which
 // goes on to serve other writers.
 func TestWriteBatchTakePanics(t *testing.T) {
