@@ -432,15 +432,20 @@ peer against the WebSocket transport when its dependencies are installed.
   sends `CLOSE`, as the Node client does. It releases the reader and the writers at once, lets
   the POST in flight finish, so that the messages whose writers have returned are not lost, and
   sends `CLOSE` in the next POST. It waits for both at most 1 s in all, then aborts its
-  requests, also a POST that carries messages. It sends no `CLOSE` after the server's own,
-  before OPEN, after a request has failed or when the POST in flight fails. `Close` of the
+  requests, also a POST that carries messages. A poll response that arrives with status 200 but
+  cannot be used (over `MaxPayload`, cut off or malformed) leaves the session open on the
+  server, so the client then ends it with `CLOSE` at once, without a `Close` of the application.
+  It sends no `CLOSE` before OPEN, once `NextReader` has read the server's `CLOSE`, or when a
+  request has failed, the POST in flight included: with a transport error, a status other than
+  200 or a wrong content type. `Close` of the
   transport connection sends no `CLOSE`, so the session outlives a polling connection that an
   upgrade replaces; the client ends the session through the optional interface
   `client.SessionCloser`. A websocket client only closes its connection, which the server
   notices at once. Acceptance, `-race`: the server reads a message written just before `Close`
   and then the end of the session, on both transports; `CLOSE` arrives once, after the POST in
-  flight; no `CLOSE` in each case above; a server that does not answer delays `Close` by 1 s
-  and the reader not at all.
+  flight; one `CLOSE` after each unusable response and none in each case above; a server that
+  does not answer delays `Close` by 1 s and the reader not at all, also a reader that is
+  answering a PING when the application or the ping timeout closes the client.
 - `BenchmarkIdleConnections` (10k websocket connections, RSS and goroutines) recorded
   in `CHANGELOG.md` before and after the swap (both recorded there, with the commands, from
   `engineio/idle_bench_test.go`).

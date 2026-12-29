@@ -230,7 +230,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   pinned Node oracles. A POST body is read up to `polling.Transport.MaxPayload` (default
   1 MiB) before decoding: 413 when larger, 400 when malformed. A poll response and a client
   POST carry every packet that the session writers hand over at once, a POST up to the
-  server's `maxPayload`, or to the client's `MaxPayload` (default 1 MiB) until it is advertised. A client response larger than its `MaxPayload` ends the session with `payload.ErrTooLarge`. Closing a polling client aborts its pending requests.
+  server's `maxPayload`, or to the client's `MaxPayload` (default 1 MiB) until it is advertised. A client response larger than its `MaxPayload` ends the session with `payload.ErrTooLarge`.
   `transport.ConnParameters` gains `MaxPayload` (JSON `maxPayload`, omitted when zero).
   A v3 peer no longer interoperates over polling.
 - `payload.New` takes the read and write limits instead of a binary flag, and `FeedIn`
@@ -365,7 +365,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - The Go polling client sends `CLOSE` when it closes, after the POST in flight, as the Node
   client does; `Close` waits for both for at most one second. Before, it only aborted its
   requests: a server with no poll waiting kept the session until the ping timeout, and a
-  message written just before `Close` could be lost.
+  message written just before `Close` could be lost. A poll response that is over `MaxPayload`,
+  cut off or malformed ends the session with `CLOSE` at once. No `CLOSE` follows a failed
+  request, or the server's own `CLOSE` once it is read.
   `client.SessionCloser` is the interface through which the client asks its transport for it;
   `Close` of the transport connection still drops only the connection.
 - A client that cancels its waiting poll, other than during an upgrade, ends the session with

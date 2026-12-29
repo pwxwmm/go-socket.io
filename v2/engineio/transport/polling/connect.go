@@ -40,6 +40,8 @@ type clientConn struct {
 
 	opened     atomic.Bool // the request URL carries the sid
 	endSession sync.Once
+	dropping   sync.Mutex // guards dropped and the close of the payload that goes with it
+	dropped    bool       // Close has run: no CLOSE is sent from now on
 	// posting is held from the wait for packets to the answer of their POST: the server
 	// rejects overlapping POSTs, and CLOSE must follow the packets already accepted.
 	posting sync.Mutex
@@ -53,7 +55,6 @@ func (c *clientConn) fail(op string, err error) {
 	}
 	err = c.Payload.Store(op, err)
 	logger.Log.Debug("engineio: "+op+" request failed", "err", err)
-	c.cancel()    // before the reader and writers see the failure: a CloseSession they call sends no CLOSE
 	_ = c.Close() // always nil
 }
 
@@ -65,9 +66,13 @@ func (c *clientConn) failPost(err error) {
 }
 
 // Close closes the payload and aborts the requests in flight. It does not tell the server,
-// so that a client can drop this connection and keep the session, as an upgrade does.
+// so that a client can drop this connection and keep the session, as an upgrade does. A
+// CloseSession called once the reader or a writer has seen the close sends no CLOSE either.
 func (c *clientConn) Close() error {
+	c.dropping.Lock()
+	c.dropped = true
 	err := c.Payload.Close()
+	c.dropping.Unlock()
 	c.cancel()
 	return err
 }
@@ -77,10 +82,15 @@ func (c *clientConn) Close() error {
 // client does; without it a server that has no poll waiting would notice only at its ping
 // timeout. The CLOSE follows the packets whose writers have returned. CloseSession waits for
 // it up to closeTimeout, then aborts the requests in flight. It sends no CLOSE before the
-// OPEN packet, after Close, after a request has failed or when the POST in flight fails.
+// OPEN packet, after Close, or when a request has failed, the POST in flight included: with a
+// transport error, a status other than 200 or a wrong content type. A poll response that
+// cannot be used is no such failure: see endUnusable.
 func (c *clientConn) CloseSession() error {
 	c.endSession.Do(func() {
-		if !c.opened.Load() || c.ctx.Err() != nil {
+		c.dropping.Lock()
+		dropped := c.dropped
+		c.dropping.Unlock()
+		if dropped || !c.opened.Load() {
 			return
 		}
 		_ = c.Payload.Close() // always nil
@@ -272,26 +282,27 @@ func (c *clientConn) getOpen() {
 
 	if err = c.Payload.FeedIn(resp.Body); err != nil {
 		logger.Log.Debug("engineio: get payload failed", "err", err)
-		c.failOversized(err)
+		c.endUnusable(err)
 
 		return
 	}
 }
 
-// failOversized ends the session when a response was over the read limit: the
-// server does not limit its responses, so nothing else would tell the reader that
-// polling stopped. Any other FeedIn error is a close or a pause, which the payload
-// reports itself, or a failure it has already stored.
-func (c *clientConn) failOversized(err error) {
-	if !errors.Is(err, payload.ErrTooLarge) {
+// endUnusable ends the session when a response with status 200 could not be used: it was over
+// the read limit, cut off or malformed. The server knows nothing of that and keeps the session,
+// so it is told with CLOSE. Any other FeedIn error is a close, a pause or a passed deadline,
+// which the payload reports itself.
+func (c *clientConn) endUnusable(err error) {
+	switch {
+	case errors.Is(err, payload.ErrTooLarge): // the only one that does not close the payload
+		if !c.Payload.Closed() {
+			err = c.Payload.Store("get", err)
+		}
+	case !c.Payload.Closed() || err == io.EOF: // io.EOF: Close or CloseSession
 		return
 	}
-
-	if !c.Payload.Closed() {
-		err = c.Payload.Store("get", err)
-		logger.Log.Debug("engineio: get response too large", "err", err)
-	}
-	_ = c.CloseSession() // always nil; the session is still open on the server
+	logger.Log.Debug("engineio: get response unusable", "err", err)
+	_ = c.CloseSession() // always nil; sends nothing when the connection has been dropped
 }
 
 // serveGet polls until a request fails or the payload is closed or paused. If
@@ -339,8 +350,8 @@ func (c *clientConn) serveGet(after <-chan struct{}) {
 		}
 
 		if err = c.Payload.FeedIn(resp.Body); err != nil {
+			c.endUnusable(err) // before the rest of the body, which can be long
 			discardBody(resp.Body)
-			c.failOversized(err)
 
 			return
 		}

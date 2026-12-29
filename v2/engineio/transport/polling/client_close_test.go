@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,13 +16,15 @@ import (
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 )
 
 // dialClosing connects a client to a server whose polls and POSTs are answered by poll and
 // post, which may be nil: a poll then waits for its end and a POST is answered with "ok".
-// The returned function lists the POST bodies in the order in which they arrived.
-func dialClosing(t *testing.T, poll, post http.HandlerFunc) (*clientConn, func() []string) {
+// The returned function lists the POST bodies in the order in which they arrived. prepare runs
+// before the client connects.
+func dialClosing(t *testing.T, poll, post http.HandlerFunc, prepare ...func(*clientConn)) (*clientConn, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
 	var bodies []string
@@ -52,6 +55,9 @@ func dialClosing(t *testing.T, poll, post http.HandlerFunc) (*clientConn, func()
 	conn, err := (&Transport{Client: &http.Client{}}).Dial(u, nil)
 	require.NoError(t, err)
 	c := conn.(*clientConn)
+	for _, f := range prepare {
+		f(c)
+	}
 	t.Cleanup(func() { _ = c.Close() })
 	_, err = c.Open()
 	require.NoError(t, err)
@@ -101,6 +107,22 @@ func TestClientCloseSessionWithoutClosePacket(t *testing.T) {
 		require.NoError(t, c.CloseSession())
 		assert.Empty(t, posts())
 	})
+	for name, poll := range map[string]http.HandlerFunc{
+		"no response": func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
+		"wrong content type": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, "4a")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, posts := dialClosing(t, poll, nil)
+			_, _, _, err := c.NextReader()
+			require.Error(t, err)
+			require.NotEqual(t, io.EOF, err)
+			require.NoError(t, c.CloseSession())
+			assert.Empty(t, posts())
+		})
+	}
 	t.Run("post in flight fails", func(t *testing.T) {
 		arrived, release := make(chan struct{}), make(chan struct{})
 		c, posts := dialClosing(t, nil, func(w http.ResponseWriter, _ *http.Request) {
@@ -136,8 +158,69 @@ func TestClientCloseSessionWithoutClosePacket(t *testing.T) {
 	})
 }
 
+// TestClientUnusableResponse: a poll response that arrives with status 200 but cannot be used
+// leaves the session open on the server. The client ends it with one CLOSE at once, without a
+// call of CloseSession.
+func TestClientUnusableResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		poll http.HandlerFunc
+		err  error
+	}{
+		{"over MaxPayload", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, "4"+strings.Repeat("a", payload.DefaultMaxPayload))
+		}, payload.ErrTooLarge},
+		{"cut off", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			_, _ = io.WriteString(w, "4abc")
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		}, io.ErrUnexpectedEOF},
+		{"malformed", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "9") }, payload.ErrInvalidPayload},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, posts := dialClosing(t, tc.poll, nil)
+			_, _, _, err := c.NextReader()
+			require.ErrorIs(t, err, tc.err)
+			require.Eventually(t, func() bool { return len(posts()) > 0 }, 5*time.Second, time.Millisecond)
+			require.NoError(t, c.CloseSession())
+			assert.Equal(t, []string{"1"}, posts())
+		})
+	}
+}
+
+// TestClientCloseSessionFromReader: a reader that sees the end of the connection, by a failed
+// request or by Close, and then calls CloseSession sends no CLOSE, although the requests are
+// aborted only afterwards. The test holds the abort back until that CloseSession has returned.
+func TestClientCloseSessionFromReader(t *testing.T) {
+	gone := func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "gone", http.StatusBadRequest) }
+	for name, poll := range map[string]http.HandlerFunc{"request failed": gone, "closed": nil} {
+		t.Run(name, func(t *testing.T) {
+			held, ended := atomic.Bool{}, make(chan struct{})
+			c, posts := dialClosing(t, poll, nil, func(c *clientConn) {
+				abort := c.cancel
+				c.cancel = func() {
+					if held.CompareAndSwap(false, true) {
+						<-ended
+					}
+					abort()
+				}
+			})
+			if poll == nil {
+				go func() { _ = c.Close() }()
+			}
+			_, _, _, err := c.NextReader()
+			require.Error(t, err)
+			require.Eventually(t, held.Load, 5*time.Second, time.Millisecond)
+			require.NoError(t, c.CloseSession())
+			close(ended)
+			assert.Empty(t, posts())
+		})
+	}
+}
+
 // TestClientCloseSessionSilentServer: a server that does not answer the CLOSE delays CloseSession by
-// closeTimeout at most, and the reader not at all.
+// 1 s, and the reader not at all.
 func TestClientCloseSessionSilentServer(t *testing.T) {
 	c, posts := dialClosing(t, nil, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	start := time.Now()
@@ -149,8 +232,8 @@ func TestClientCloseSessionSilentServer(t *testing.T) {
 	}()
 	require.NoError(t, c.CloseSession())
 	took := time.Since(start)
-	assert.GreaterOrEqual(t, took, closeTimeout)
-	assert.Less(t, took, closeTimeout+2*time.Second)
-	assert.Less(t, <-read, closeTimeout)
+	assert.GreaterOrEqual(t, took, time.Second)
+	assert.Less(t, took, 2*time.Second)
+	assert.Less(t, <-read, time.Second)
 	assert.Equal(t, []string{"1"}, posts())
 }
