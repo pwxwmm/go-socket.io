@@ -100,7 +100,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   against `engineio.Server` in CI (roadmap 2.1): `make conformance-deps conformance`.
 - `payload.Payload.FlushOutContext`, a `FlushOut` that fails the payload when its context is
   cancelled and ends with a `NOOP` when the deadline of its context passes; `Payload.Fail`,
-  `Payload.Closed` and `ErrOverlap`.
+  `Payload.SetUpgrading`, `Payload.Closed` and `ErrOverlap`.
 - `engineio.BenchmarkIdleConnections` (`engineio/idle_bench_test.go`): opens N idle
   websocket sessions against an `engineio.Server` running in a subprocess and reports the
   server's RSS and goroutines. N is 200 by default and `IDLE_CONNS=10000` selects the
@@ -155,6 +155,19 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   released, and the transport keeps no read buffer of its own (`ReadBufferSize` unset reads
   the socket directly). One machine, advisory, not a performance claim; the benchmark does not
   measure throughput, and a run is shorter than the ping interval.
+
+  FINAL figures of roadmap 2.1, with the Engine.IO v4 handshake, the server heartbeat and
+  `WriteTimeout`: the library code of `463ca46` (`gobwas/ws` v1.5.0), same machine and
+  command, macOS 26.7.3 (Darwin 25.6.0), Go 1.26.0, load average 2.0-3.7. Three runs gave
+  server RSS after 10000
+  sessions of 115.7, 116.1 and 118.4 MiB (13.5-13.7 MiB before the first session; 10709, 10740
+  and 10984 B per session), 10006 server goroutines (6 before, 1.00 per session) and a connect
+  phase of 441, 464 and 457 ms (44.1, 46.4 and 45.7 us per session). The default (N=200) with
+  `-benchmem -count=5` gave 19.6-20.1 MiB RSS (30228-34652 B per session), 206 goroutines (1.00
+  per session) and 1.25-1.28 s per run. Against the BEFORE runs, which used an older Go and
+  macOS, that is 2.4 to 2.5 times less RSS and half the goroutines; v4 did not add memory to
+  the swap. The limits named above hold here too: one machine, advisory, no throughput and no
+  heartbeat cost.
 
 ### Changed
 
@@ -339,8 +352,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 ### Fixed
 
 - A client that cancels its waiting poll, other than during an upgrade, ends the session with
-  reason `transport error`, as on the Node server. Before, the server kept the abandoned poll: it took the next packet,
-  which was lost, and every later poll of the client was refused as overlapping.
+  reason `transport error`, as on the Node server. Before, the server kept the abandoned poll:
+  it took the next packet, which was lost, and every later poll of the client was refused as
+  overlapping.
 - A POST received in full is delivered when a failure of the connection ends the session
   before the application has read it. A POST whose session ends while its packets are being
   read is answered at once; before, its handler waited for the read deadline.
