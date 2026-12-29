@@ -98,8 +98,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `socket.io-parser` 4.2.7). Nothing in the root package calls it yet.
 - The official Engine.IO v4 test suite (25 tests, `socketio/socket.io` at `867e752`) runs
   against `engineio.Server` in CI (roadmap 2.1): `make conformance-deps conformance`.
-- `payload.Payload.FlushOutContext`, a `FlushOut` that ends when its context is done and
-  then fails the payload, `Payload.Closed` and `ErrOverlap`.
+- `payload.Payload.FlushOutContext`, a `FlushOut` that fails the payload when its context is
+  cancelled and ends with a `NOOP` when the deadline of its context passes; `Payload.Fail`,
+  `Payload.Closed` and `ErrOverlap`.
 - `engineio.BenchmarkIdleConnections` (`engineio/idle_bench_test.go`): opens N idle
   websocket sessions against an `engineio.Server` running in a subprocess and reports the
   server's RSS and goroutines. N is 200 by default and `IDLE_CONNS=10000` selects the
@@ -225,8 +226,8 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   instead of 502 with the error text. A failed transport accept (502) and a writer without
   `http.Hijacker` (501) stay plain text. New `engineio: request rejected` records:
   `reason="bad eio"` and `"bad handshake method"` from the server; `"flush"` for an
-  overlapping poll or one whose write deadline has passed (DEBUG once an earlier poll reported
-  that deadline, WARN otherwise) and `"bad method"` from the polling
+  overlapping poll or one whose write deadline has passed (DEBUG once the connection was closed
+  or an earlier poll reported that deadline, WARN otherwise) and `"bad method"` from the polling
   transport, through `logger.Log`. An OPTIONS request without `sid` is answered as a CORS
   preflight and opens no session; before, it created a session and called `ConnInitor`.
 - `engineio` runs the Engine.IO v4 heartbeat and upgrade (stage 2.1), as the Node server and
@@ -300,9 +301,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - A polling response body is sent with its `Content-Length` and flushed by the handler, so
   that its whole write falls inside the bound; before, a body over 2 KiB was sent with
   chunked transfer encoding over HTTP/1.1.
-- A poll overlaps another one only while that one waits for packets. The next GET is admitted from the moment the body of the previous one is handed
-  to the response; before, it was refused until the write call of the previous body had
-  returned.
+- A poll overlaps another one only while that one waits for packets. The next GET is admitted
+  from the moment the body of the previous one is handed to the response; before, it was
+  refused until the write call of the previous body had returned.
 - The Go websocket client bounds each message write, and each pong or close frame it
   answers with, by `websocket.Transport.WriteTimeout`, 10 s by default; before, its writes
   had no deadline.
@@ -337,9 +338,12 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
-- A client that cancels its waiting poll ends the session with reason `transport error`, as
-  on the Node server. Before, the server kept the abandoned poll: it took the next packet,
+- A client that cancels its waiting poll, other than during an upgrade, ends the session with
+  reason `transport error`, as on the Node server. Before, the server kept the abandoned poll: it took the next packet,
   which was lost, and every later poll of the client was refused as overlapping.
+- A POST received in full is delivered when a failure of the connection ends the session
+  before the application has read it. A POST whose session ends while its packets are being
+  read is answered at once; before, its handler waited for the read deadline.
 - `engineio/transport/websocket`: a close frame that arrives between the fragments of a data
   message and announces a payload, when the input ends before the first byte of that payload,
   fails the read with an error that matches `io.ErrUnexpectedEOF`; later reads fail too, and

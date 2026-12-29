@@ -226,9 +226,8 @@ peer against the WebSocket transport when its dependencies are installed.
   server does, not at `3probe` (done in PR D1, with the upgrade note of
   [V2_PROTOCOL.md](V2_PROTOCOL.md#implemented-engineio-protocol-v4)). `engineio/client`: the client uses `pingInterval+pingTimeout` to detect a missing server ping, and
   `dialer.go` sends `EIO=4` instead of the fixed `EIO=3`. `engineio/server.go`: `EIO` check, JSON errors.
-  The polling GET 500 and invalid-method 400 answers, unlogged in v1, log
-  `engineio: request rejected` with reasons `flush` and `bad method`; `flush` logs
-  DEBUG when the session or its payload has already closed or failed, WARN otherwise.
+  The polling transport logs its rejections, unlogged in v1, as `engineio: request rejected`
+  with reasons `flush`, `unknown sid` and `bad method`; V2_PROTOCOL has the cases and levels.
   `docs/OBSERVABILITY.md` (2.4) owns the full v2 `reason` list.
 - `engineio/transport/websocket` rewritten on `gobwas/ws`: `ws.UpgradeHTTP` hijacks the
   connection (HTTP/1.1 only); frames read with `wsutil.Reader` and written with

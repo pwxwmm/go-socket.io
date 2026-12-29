@@ -75,8 +75,9 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   is only logged, and the session continues.
   The Node server has no write timeout.
 - Overlapping polls: one GET waits for packets at a time. A GET that arrives while
-  another one waits is answered with HTTP 400 and code 3 and closes the session with reason
-  `transport error` (`overlap from client`), as on the Node server. The wait
+  another one waits is answered with HTTP 400 and closes the session with reason
+  `transport error` (`overlap from client`), as on the Node server; the body has code 3, where
+  that of the Node server is empty. The wait
   ends when the body is handed to the response, so the next GET of a client that has read
   the whole body is admitted even when the handler of the previous GET has not returned
   yet. The Node server likewise releases its poll request when it hands the body to the
@@ -84,10 +85,17 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
 - End of a polling session, as on the Node server: a poll that waits when the session ends is
   answered with HTTP 200 and one last packet, `NOOP` when the client sent `CLOSE` and `CLOSE`
   otherwise (a close by the application, a ping timeout, a malformed POST, an overlapping
-  poll). Later requests get HTTP 400 with code 1. A client that cancels its waiting poll ends
-  the session with reason `transport error` (`poll connection closed prematurely`). A close
+  poll). When a deadline set through `SetWriteDeadline` has passed, that poll gets HTTP 500
+  instead. A later poll or POST gets HTTP 400 with code 1. A client that cancels its waiting
+  poll ends the session with reason `transport error` (`poll connection closed prematurely`),
+  as does any other cancellation of the request context. A POST received in full before such a
+  failure is still delivered. A deadline of the request context, such as that of a middleware,
+  answers a waiting poll with `NOOP` when it passes, and the session goes on. A close
   by the application while no poll waits is not announced: the next poll gets code 1, where
-  the Node server keeps the session for up to 30 s to answer that poll with `CLOSE`.
+  the Node server keeps the session for up to 30 s to answer that poll with `CLOSE`. During an
+  upgrade, from the answer to the probe, a cancelled poll does not end the session unless a
+  message was being sent on it: `UPGRADE` arrives on another connection, and the server can
+  read it after the cancellation. The Node server ends the session in that order.
 - Batching: a poll response carries the packets of all writers that wait for it, in the order
   they started to wait. A writer's `Close` returns once the response is written, so one
   goroutine that writes packets one after another sends one packet per poll. The Node server
@@ -193,9 +201,9 @@ server->>server: close old conn
   | Code | Message | Status | Cause |
   | --- | --- | --- | --- |
   | 0 | `Transport unknown` | 400 | `transport` is not one of `Options.Transports` |
-  | 1 | `Session ID unknown` | 400 | no session has the `sid`, or the session is closed but still registered (the Node server deletes a closed client) |
+  | 1 | `Session ID unknown` | 400 | no session has the `sid`, or the session is closed but still registered and the request is a poll, a POST or a websocket request (the Node server deletes a closed client) |
   | 2 | `Bad handshake method` | 400 | a handshake (no `sid`) that is neither GET nor an OPTIONS preflight |
-  | 3 | `Bad request` | 400 | for an open session, a transport change it cannot make or a websocket request while it is upgrading or already on websocket; a failed session start; a polling request that is not GET, POST or OPTIONS |
+  | 3 | `Bad request` | 400 | for an open session, a poll while another one waits, a transport change it cannot make or a websocket request while it is upgrading or already on websocket; a failed session start; a polling request that is not GET, POST or OPTIONS |
   | 4 | `Forbidden` | 403 | `Options.RequestChecker` returned an error |
   | 5 | `Unsupported protocol version` | 400 | `EIO` is missing or not `4` |
 
@@ -213,8 +221,9 @@ server->>server: close old conn
   The server logs each of its rejections, the 501 and 502 included, as
   `engineio: request rejected` with a `reason`. The polling transport logs the same record
   through `logger.Log` for an overlapping poll and for a poll whose write deadline has passed,
-  `reason="flush"`, at WARN, or at DEBUG when an earlier poll already reported that
-  deadline; for a request to a connection that has ended, `reason="unknown sid"`, at DEBUG;
+  `reason="flush"`, at WARN, or at DEBUG when the connection was closed or an earlier poll
+  already reported that deadline; for a poll or POST to a connection that has ended,
+  `reason="unknown sid"`, at DEBUG;
   and for an invalid method, `reason="bad method"`.
 
   The official Engine.IO v4 test suite runs against the server in CI; what the harness
