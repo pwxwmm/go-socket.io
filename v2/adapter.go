@@ -23,6 +23,7 @@ import (
 // copy borrowed input they retain and return owned snapshots. Close releases adapter
 // workers and subscriptions, never an application-owned broker client. The other methods
 // may still be called after Close: they return, with an error or a result, and do not panic.
+// Close must not panic, and must not call Shutdown or Close of its server, which wait for it.
 //
 // The server calls AddAll, Del, DelAll and SocketRooms while it holds the lock of the
 // socket, also on the goroutine that reads the connection. These four neither block, on I/O
@@ -45,6 +46,18 @@ type Adapter interface {
 // with its own context, which is cancelled when Shutdown or Close begins. That context
 // bounds only the factory call: an adapter derives no lifetime from it and lives until
 // Adapter.Close.
+//
+// Calls for different namespaces run at the same time, so a factory is safe for concurrent
+// use. The server owns an adapter returned with a nil error and closes it once. A nil
+// adapter with a nil error is a failure. An adapter returned together with an error is
+// ignored and not closed: it stays with the factory.
+//
+// The server calls the factory on a goroutine of its own and does not recover a panic,
+// which therefore ends the process. A factory that ends that goroutine with runtime.Goexit,
+// as testing.T.FailNow does, has failed.
+//
+// Until it has returned, a factory must not broadcast through nsp, call Server.Namespace
+// for the name of nsp, or call Shutdown or Close of its server.
 type AdapterFactory func(ctx context.Context, nsp *Namespace) (Adapter, error)
 
 // LocalSockets is the seam through which an adapter reaches the sockets of its own

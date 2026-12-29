@@ -6,7 +6,8 @@ package graph that parallel work (2.1 to 2.4) builds against. The G2 gate (ROADM
 explicitly not. Operations that need the runtime return `socketio.ErrNotImplemented`
 until their stage lands (`Server.ServeHTTP` answers 501). `RedactHandshake` (2.2) and
 the creation and the end of namespaces (2.3S, stage S0N: `NewServer`, `Server.Namespace`,
-`Server.Shutdown` and `Server.Close`, without sessions) are implemented. Behaviour is specified in
+`Server.Shutdown`, `Server.Close` and a `Namespace.LocalSockets` that knows no socket) are
+implemented. Behaviour is specified in
 [ROADMAP.md](ROADMAP.md) (sections 2.0 to 2.4) and, once it exists, in the godoc of each
 declaration. This file lists signatures and does not restate behaviour. A signature
 change updates this file, the fixtures and the owning roadmap section in one PR.

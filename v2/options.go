@@ -18,7 +18,7 @@ import (
 //
 // A nil Adapter selects the in-memory adapter, which reaches the sockets of this server
 // only. Server.Namespace calls the factory for each namespace it creates, and the server
-// closes the adapter that the factory returned.
+// closes the adapter that the factory returned without an error (AdapterFactory).
 //
 // OutboundQueueGroups bounds what a session has queued and not yet written. Over polling
 // everything emitted within one poll round trip has to fit, or the session is closed; the

@@ -19,9 +19,10 @@ import (
 	"sync"
 )
 
-// Server owns the namespaces and their adapters. NewServer creates one; the zero value
-// serves nothing and behaves as a server that was shut down. The methods are safe for
-// concurrent use.
+// Server owns the namespaces and their adapters. NewServer creates one; a nil or zero
+// Server serves nothing and behaves as a server that was shut down: Namespace returns
+// ErrNamespaceClosed, Shutdown and Close return nil. The methods are safe for concurrent
+// use.
 type Server struct {
 	opts Options // normalized, Adapter set
 
@@ -77,8 +78,9 @@ func NewServer(opts Options) (*Server, error) {
 // Once Shutdown or Close has begun, a call returns an error that matches
 // ErrNamespaceClosed, also for a registered namespace, and ctx.Err() too when ctx has
 // ended. A creation in progress at that moment registers nothing: the server closes the
-// adapter the factory returns, before the waiting calls return. The ordering rules are in
-// docs/ROADMAP.md, section 2.2 (Readiness).
+// adapter the factory returns before the waiting calls return, and an error the factory
+// returns instead is matched as well. The ordering rules are in docs/ROADMAP.md, section
+// 2.2 (Readiness).
 func (s *Server) Namespace(ctx context.Context, name string) (*Namespace, error) {
 	if s == nil || s.namespaces == nil {
 		return nil, ErrNamespaceClosed

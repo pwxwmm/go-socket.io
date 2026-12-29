@@ -79,8 +79,9 @@ func (b BroadcastOperator) Local() BroadcastOperator {
 }
 
 // Hooks returns the observer hooks of the server that owns the namespace, for
-// adapters in other modules. The skeleton has no owner and returns nil, also for a
-// nil Namespace; the runtime will return a nil-safe wrapper.
+// adapters in other modules. It returns nil for every Namespace, also one that a server
+// with Options.Hooks created, until the server fires hooks (roadmap 2.4S); it will then
+// return a nil-safe wrapper.
 func (*Namespace) Hooks() *Hooks { return nil }
 
 // LocalSockets returns the seam an adapter uses to reach the sockets of this server,
@@ -103,6 +104,7 @@ func (noSockets) Deliver(context.Context, SocketID, parser.Packet) error { retur
 func (noSockets) Snapshot(SocketID) (RemoteSocket, bool) { return RemoteSocket{}, false }
 
 // Logger returns the instance logger of the server that owns the namespace, for
-// adapter and contrib diagnostics. The skeleton has no owner and returns nil, also
-// for a nil Namespace.
+// adapter and contrib diagnostics. It returns nil for every Namespace, also one that a
+// server created, until the server resolves its logger (roadmap 2D-R): a caller tests it
+// before use.
 func (*Namespace) Logger() *slog.Logger { return nil }
