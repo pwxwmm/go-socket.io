@@ -34,10 +34,16 @@ func (h errHandler) keep(a slog.Attr) bool {
 	return true
 }
 
-// nilPanics is an error whose Error method panics for a nil pointer.
+// nilPanics is an error whose Error method panics for a nil pointer. It panics explicitly: a
+// nil dereference is a hardware exception on Windows, which can end the process there.
 type nilPanics struct{ text string }
 
-func (e *nilPanics) Error() string { return e.text }
+func (e *nilPanics) Error() string {
+	if e == nil {
+		panic("nilPanics: nil receiver")
+	}
+	return e.text
+}
 
 // TestClientLogger: an error in a record has no user information, query or fragment of a URL
 // in its text, matches what the original matches, and does not lead to the original.
