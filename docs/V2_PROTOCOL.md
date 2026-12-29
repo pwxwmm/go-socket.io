@@ -324,7 +324,10 @@ one client. Compared with `socket.io` 4.8.4 on `engine.io` 6.6.13, with `socket.
 - The messages queued when the client polls go out in one response, as from Node.
 - `Server.Shutdown` and `Server.Close` send no DISCONNECT: the client sees a lost transport
   and reconnects, as with Node's `server.close()`. While `Shutdown` sends what is queued, a
-  packet that arrives, a CONNECT included, is dropped without an answer.
+  packet that arrives, a CONNECT included, is dropped without an answer. Over websocket it
+  closes the TCP connection right after the last message: a client that is sending at that
+  moment gets a reset and can lose messages it has not read yet, although `Shutdown` returned
+  nil.
 
 Differences from the Node server:
 
@@ -335,9 +338,15 @@ Differences from the Node server:
   disconnects, reconnects and ends connected, provided that the client does not call
   `connect()` again in a `connect` handler: such a client reconnects without end, with Node
   too when each CONNECT arrives after the ack of the one before.
-  `manager.socket("/b")` followed by `connect()` sends two CONNECTs in a row, which Node
-  accepts over websocket, where it keeps two sockets; over polling, where both arrive in one
-  request, Node closes the session.
+  `manager.socket("/b")` followed by `connect()` sends two CONNECTs in a row. Over websocket
+  Node usually accepts both and keeps two sockets, and sometimes closes the session: 52 and
+  23 of 75 runs, and 50 and 25 of 75 after an upgrade. Over polling, where both arrive in one
+  request, it closed the session in 75 of 75.
+- A DISCONNECT from the client that meets a socket which the server has begun to end closes
+  the session, as one for a namespace that is not connected does. A client that called
+  `disconnect()` and `connect()` in that moment reconnects.
+- The order of the answers to CONNECTs for different namespaces is not a contract. The server
+  answers in the order of arrival; Node can send a CONNECT_ERROR before an earlier ack.
 - There is no `connectTimeout`: a session that joins no namespace is kept while its
   heartbeat lives, where Node closes it after 45 s.
 - The outbound queue is limited: `Options.OutboundQueueGroups` (1024 messages) and
@@ -354,11 +363,25 @@ Differences from the Node server:
   `MaxAttachments` (64), and its attachments have to arrive within `AttachmentTimeout`
   (10 s). Node bounds a message by `maxHttpBufferSize` alone and waits for attachments
   without a limit.
-- A malformed packet, one over an inbound limit and one that the state of its namespace does
-  not admit, a CONNECT_ERROR included, end the sockets with the reason `parse error`. Node
-  gives `forced close`; over polling with no poll waiting it gives `forced close` for a
-  malformed packet when the next poll arrives, and `forced server close` for a CONNECT for a
-  connected namespace and a DISCONNECT for one that is not. For a message over
+- `Engine.MaxPayload` applies before these limits: over websocket to each message, the type
+  byte included, and over polling to the body of a request, with attachments in base64. With
+  the default options an envelope of 1 MiB therefore never reaches `MaxEventBytes`, and
+  over polling neither does an attachment of more than about 768 KiB. The session then ends
+  as follows with the client of Node, whose own server reports `transport error` in each case
+  and whose client then sees `transport close`:
+
+  | Message, default options | Reason on the server | Client sees |
+  | --- | --- | --- |
+  | an envelope of 1 MiB or more over websocket | `transport error` | `transport close` |
+  | an attachment of 1 MiB over websocket, which passes the transport and exceeds `MaxEventBytes` together with its envelope | `parse error` | `transport close` |
+  | an envelope of 1 MiB or more, or an attachment of 800,000 bytes, over polling | `transport close`: the request gets HTTP 413, and the client closes | `transport error` |
+- A malformed packet, one over `MaxEventBytes` or `MaxAttachments`, attachments that are late
+  and a packet that the state of its namespace does not admit, a CONNECT_ERROR included, end
+  the sockets with the reason `parse error`. What the server has queued is discarded; Node
+  sends it first, so its client still reads, for example, a CONNECT_ERROR that the violation
+  follows. Node gives `forced close`; over polling with no poll waiting it gives `forced
+  close` for a malformed packet when the next poll arrives, and `forced server close` for a
+  CONNECT for a connected namespace and a DISCONNECT for one that is not. For a message over
   `maxHttpBufferSize` it gives `transport error`, and none for a session without a socket.
 
 ## Protocol changes from v1: Engine.IO v4 and Socket.IO v5

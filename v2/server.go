@@ -5,8 +5,9 @@
 // The runtime is being added by the stages listed in docs/ROADMAP.md (2.1 to 2.4). A
 // Server creates namespaces, serves Engine.IO sessions and connects their clients to the
 // namespaces. The application does not get the sockets yet: every operation that would
-// register a handler, authenticate, acknowledge, broadcast or join a room returns
-// ErrNotImplemented, and an event that arrives is dropped. The v1 server, with the
+// register a handler, authenticate, emit through a descriptor, acknowledge, broadcast or
+// join a room returns ErrNotImplemented, and an event that arrives is dropped. Of the ways
+// to send only Socket.SendPacket works. The v1 server, with the
 // reflection based API, is the repository-root module
 // github.com/sshaplygin/go-socket.io.
 package socketio
@@ -350,6 +351,10 @@ func (s *Server) begin() []*session {
 // returns later still has its adapter closed. When nothing is queued and no factory is
 // running, a ctx that has ended is not an error, on a repeated call either. Over polling a
 // queue is written when the client polls.
+//
+// A nil error means that the queues were written to the connections, not that the clients
+// have received them. Over websocket the connection is closed right after the last message,
+// and a client that is sending at that moment can lose messages it has not read yet.
 //
 // The error also carries the errors of the Adapter.Close calls that have returned. ctx
 // does not bound Adapter.Close. Shutdown is idempotent, may be called together with Close

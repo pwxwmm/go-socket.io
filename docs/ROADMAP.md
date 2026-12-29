@@ -938,8 +938,9 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
       sends two CONNECTs in a row. A namespace whose first task has not ended takes the second
       as a replacement. One that is already connected, as a namespace without callbacks is at
       once, closes the session: every namespace of that manager disconnects, reconnects and
-      ends connected. Over websocket Node accepts both CONNECTs and keeps two sockets; over
-      polling, where they arrive in one request, it closes the session.
+      ends connected. Over websocket Node usually accepts both CONNECTs and keeps two sockets,
+      and sometimes closes the session; over polling, where they arrive in one request, it
+      closes it.
     - *DISCONNECT for a free namespace.* It closes the session, as in Node. It can cross the
       server's own DISCONNECT while a CONNECT of the same client follows it; that client
       ignores the ack of the CONNECT, and the server would keep a socket without a client. A
@@ -958,7 +959,7 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   | Reason | Cause | Node's server reason | Node client sees |
   | --- | --- | --- | --- |
   | `transport close`, `transport error`, `ping timeout` | the Engine.IO session ended so; *End of a websocket connection* below says which of them a websocket connection gives | the same | its own transport reason; it reconnects |
-  | `parse error` | a malformed packet, an exceeded inbound limit, an expired `AttachmentTimeout`, a packet before the first CONNECT, a CONNECT for a connected namespace or a DISCONNECT for a free one (*Packets by state*) | `forced close` for a malformed packet, for that CONNECT and for that DISCONNECT; on polling with no poll waiting, `forced server close` for the two and, for a malformed packet, `forced close` when the next poll arrives; `transport error` for a message over the size limit; none for a session without a socket and for the attachment timeout, which Node does not have | a lost transport; it reconnects |
+  | `parse error` | a malformed packet, an exceeded inbound limit, an expired `AttachmentTimeout`, a packet before the first CONNECT, a CONNECT for a connected namespace, a DISCONNECT for a free one or a CONNECT_ERROR from the client (*Packets by state*). `Engine.MaxPayload` applies before the inbound limits: a message over it gives `transport error` over websocket and `transport close` over polling, where the request gets HTTP 413 and the client closes | `forced close` for a malformed packet, for that CONNECT, for that DISCONNECT and for a CONNECT_ERROR; on polling with no poll waiting, `forced server close` for the two and, for a malformed packet, `forced close` when the next poll arrives; `transport error` for a message over the size limit; none for a session without a socket and for the attachment timeout, which Node does not have | a lost transport; it reconnects |
   | `client namespace disconnect` | a DISCONNECT from the peer; before the CONNECT ack also the CONNECT that ends a pending task | the same for a DISCONNECT | `io client disconnect` |
   | `server namespace disconnect` | `Socket.Disconnect` and `Socket.Close`, as Node's `disconnect(false)` and `disconnect(true)` | the same | `io server disconnect`; it does not reconnect |
   | `connect timeout` | `ConnectTimeout` expired while `OnConnect` ran | none, Node has no such limit | `connect_error`; it does not retry by itself |
@@ -1006,7 +1007,7 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
 
   | Stage | Difference |
   | --- | --- |
-  | S1a | an EVENT or ACK for a free namespace after a CONNECT, which is dropped; a CONNECT for a connected namespace, which Node accepts over websocket; no `connectTimeout`; the outbound limits; the reason `parse error` where Node reports `forced close`, `forced server close`, `transport error` or none |
+  | S1a | an EVENT or ACK for a free namespace after a CONNECT, which is dropped; a CONNECT for a connected namespace, which Node usually accepts over websocket; no `connectTimeout`; the outbound limits; the reasons for a message over `Engine.MaxPayload` over polling; a queue that a violation discards; the reason `parse error` where Node reports `forced close`, `forced server close`, `transport error` or none |
   | SC | `OnConnect` runs before the CONNECT ack and can reject, so the client's `connect` waits for it, an `EmitWithAck` awaited in it gets no answer and `OnDisconnect` can follow it without an ack; `Disconnect`, `Close` and `Join` in a middleware; at most 4 running and 64 waiting CONNECTs, and the session closed after a wait of `ConnectTimeout`; a pending CONNECT ended by a CONNECT or a DISCONNECT; `ConnectTimeout`; the length of a CONNECT_ERROR message, and no `data` in it |
   | S1b | the limit of the handler queue and of the ended sockets whose worker still runs |
   | S2 | what `emitWithAck()` and `timeout()` callers get in both acknowledgement conventions; `ConnectError` replaces the entry on `data` |
