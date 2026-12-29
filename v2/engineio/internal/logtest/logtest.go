@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Recorder keeps each record as its message, level and attributes, including
@@ -54,6 +55,19 @@ func SetDefault(t *testing.T, h slog.Handler) {
 	prev, prevOut, prevFlags := slog.Default(), log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(h))
 	t.Cleanup(func() { slog.SetDefault(prev); log.SetOutput(prevOut); log.SetFlags(prevFlags) })
+}
+
+// Wait returns the records of msg once there is one: another goroutine than the one that a
+// test follows can write a record.
+func (h *Recorder) Wait(t testing.TB, msg string) []map[string]string {
+	t.Helper()
+	for start := time.Now(); time.Since(start) < 5*time.Second; time.Sleep(time.Millisecond) {
+		if got := h.Find(msg); len(got) > 0 {
+			return got
+		}
+	}
+	t.Fatalf("no record %q in %v", msg, h.Find(""))
+	return nil
 }
 
 // Find returns the records of msg, or all records if msg is empty.

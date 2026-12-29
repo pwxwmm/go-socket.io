@@ -72,10 +72,8 @@ func NewServer(opts *Options) *Server {
 // returned by Accept, and every session whose handshake completes later, is closed
 // and removed; sessions already accepted stay open.
 func (s *Server) Close() error {
-	s.closeOnce.Do(func() {
-		close(s.closed)
-		s.dropUnaccepted()
-	})
+	s.closeOnce.Do(func() { close(s.closed) })
+	s.dropUnaccepted() // logs, so not inside closeOnce: a handler can call Close
 	return nil
 }
 
