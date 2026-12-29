@@ -119,6 +119,43 @@
       "received": []
     },
     {
+      "step": "commands: join, emit to the room and leave",
+      "sent": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "join",
+            "/",
+            "green",
+            "sio-web-------------"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "emit",
+            "/",
+            "green",
+            "notice",
+            "text"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "leave",
+            "/",
+            "green",
+            "sio-web-------------"
+          ]
+        }
+      ],
+      "received": []
+    },
+    {
       "step": "command: disconnect one socket",
       "sent": [
         {
@@ -188,12 +225,12 @@
                 {
                   "timestamp": 1767225604000,
                   "type": "packetsIn",
-                  "count": 1
+                  "count": 3
                 },
                 {
                   "timestamp": 1767225604000,
                   "type": "bytesIn",
-                  "count": 56
+                  "count": 147
                 },
                 {
                   "timestamp": 1767225604000,
@@ -203,13 +240,75 @@
                 {
                   "timestamp": 1767225604000,
                   "type": "bytesOut",
+                  "count": 18
+                },
+                {
+                  "timestamp": 1767225605000,
+                  "type": "packetsIn",
                   "count": 1
                 },
                 {
-                  "timestamp": 1767225604000,
+                  "timestamp": 1767225605000,
+                  "type": "bytesIn",
+                  "count": 56
+                },
+                {
+                  "timestamp": 1767225605000,
+                  "type": "packetsOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225605000,
+                  "type": "bytesOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225605000,
                   "type": "rawDisconnection",
                   "subType": "transport close",
                   "count": 1
+                }
+              ],
+              "namespaces": [
+                {
+                  "name": "/",
+                  "socketsCount": 0
+                },
+                {
+                  "name": "/admin",
+                  "socketsCount": 1
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "step": "end of the scenario",
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "server_stats",
+            {
+              "serverId": "server-1",
+              "hostname": "node-a",
+              "pid": 4242,
+              "uptime": 12.345678901,
+              "clientsCount": 1,
+              "pollingClientsCount": 0,
+              "aggregatedEvents": [
+                {
+                  "timestamp": 1767225606000,
+                  "type": "packetsOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225606000,
+                  "type": "bytesOut",
+                  "count": 1196
                 }
               ],
               "namespaces": [

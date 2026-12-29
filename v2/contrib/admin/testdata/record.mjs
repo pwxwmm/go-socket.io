@@ -95,7 +95,10 @@ class Scenario {
 
   async start(setup) {
     this.http = createServer();
-    this.io = new Server(this.http, { cors: { origin: ["https://admin.socket.io"], credentials: true } });
+    this.io = new Server(this.http, {
+      cors: { origin: ["https://admin.socket.io"], credentials: true },
+      pingTimeout: 600_000, // the client compares it with the clock, which the steps advance
+    });
     setup?.(this.io);
     // The timer of the instrumentation is driven by the steps.
     const realSetInterval = globalThis.setInterval;
@@ -147,8 +150,12 @@ class Scenario {
   }
 
   // step runs action one second after the previous step and records what the admin client
-  // sent and received. expected lists the received events and packets in order.
+  // sent and received. expected lists the received events and packets in order. The title is
+  // the key of the step in its scenario. A packet that arrives after a step has ended fails
+  // the next one.
   async step(title, expected, action) {
+    assert.ok(!this.steps.some(({ step }) => step === title), `duplicate step: ${title}`);
+    assert.deepEqual(this.received?.names() ?? [], [], `${this.name}: late packet before ${title}`);
     now += 1000;
     const received = (this.received = new Traffic());
     const sent = (this.sent = new Traffic());
@@ -160,6 +167,8 @@ class Scenario {
     if (sent.packets.length) step.sent = sent.packets;
     step.received = received.packets;
     this.steps.push(step);
+    this.sent = new Traffic();
+    this.received = new Traffic();
   }
 
   // admin starts the connection of an admin client, as the UI does, without waiting.
@@ -184,7 +193,12 @@ class Scenario {
     return socket;
   }
 
+  // finish waits for late packets of the last action, then ends the scenario with one more
+  // statistics packet: it must be the only one that follows.
   async finish() {
+    await realSleep(500);
+    await this.step("end of the scenario", ["server_stats"], () => this.stats());
+    assert.deepEqual(this.received.names(), []);
     this.sent = this.received = undefined;
     for (const socket of this.clients) socket.disconnect();
     await this.io.close();
@@ -226,7 +240,7 @@ async function development() {
   await s.step("a WebSocket client connects", ["room_joined", "socket_connected"], async () => {
     web = await s.client("web", "/", {
       auth: { token: "secret" },
-      query: { room: ["a", "b"], user: "web" },
+      query: { room: ["a", "b"], user: "web", token: "secret" },
       extraHeaders: {
         authorization: "Bearer secret",
         cookie: "session=secret",
@@ -256,6 +270,8 @@ async function development() {
     delete find(web).data.user;
   });
 
+  await s.step("a second socket joins a room", ["room_joined"], () => find(poll).join("red"));
+
   await s.step("the client emits", ["event_received"], () => web.emit("hello", 1, "2", { three: [3] }, null));
   await s.step("the client emits without arguments", ["event_received"], () => web.emit("ping"));
   await s.step("the client emits with an acknowledgement", ["event_received"], () => web.emit("ask", "q", () => {}));
@@ -265,18 +281,22 @@ async function development() {
   await s.step("the server emits", ["event_sent"], () => find(web).emit("hello", 1, "2", { at: new Date(now) }));
   await s.step("the server emits with an acknowledgement", ["event_sent"], () => find(web).emit("ask", "q", () => {}));
   await s.step("the server emits binary arguments", ["event_sent"], () => find(web).emit("file", Buffer.from([1, 2, 3]), { nested: Buffer.from([4]) }));
-  await s.step("the server broadcasts to a room", ["event_sent"], () => io.to("red").emit("news", "red only"));
+  await s.step("the server broadcasts to a room", ["event_sent", "event_sent"], () => io.to("red").emit("news", "red only"));
   await s.step("the server broadcasts to every socket", ["event_sent", "event_sent", "event_sent"], () => io.emit("news", "all"));
 
-  // The commands in the forms the UI sends, then those without a filter.
+  // The UI selects one socket, the sockets of a room or, without a filter, a namespace.
   await s.step("command: join one socket", ["room_joined"], () => admin.emit("join", "/", "green", web.id));
   await s.step("command: leave one socket", ["room_left"], () => admin.emit("leave", "/", "green", web.id));
   await s.step("command: join without a filter", ["room_joined", "room_joined", "room_joined"], () => admin.emit("join", "/", "all"));
   await s.step("command: leave a room", ["room_left", "room_left", "room_left"], () => admin.emit("leave", "/", "all"));
-  await s.step("command: emit to a room", ["event_sent"], () => admin.emit("emit", "/", "red", "notice", "text", { n: 1 }));
+  await s.step("command: join the sockets of a room", ["room_joined", "room_joined"], () => admin.emit("join", "/", "vip", "red"));
+  await s.step("command: leave the sockets of a room", ["room_left", "room_left"], () => admin.emit("leave", "/", "vip", "red"));
+  await s.step("command: join with an empty filter", ["room_joined", "room_joined", "room_joined"], () => admin.emit("join", "/", "empty", ""));
+  await s.step("command: leave with a null filter", ["room_left", "room_left", "room_left"], () => admin.emit("leave", "/", "empty", null));
+  await s.step("command: emit to a room", ["event_sent", "event_sent"], () => admin.emit("emit", "/", "red", "notice", "text", { n: 1 }));
   await s.step("command: emit without a filter", ["event_sent"], () => admin.emit("emit", "/chat", undefined, "notice"));
   await s.step("command: emit binary arguments", ["event_sent"], () => admin.emit("emit", "/", web.id, "blob", Buffer.from([5, 6])));
-  await s.step("command: disconnect one socket", ["socket_disconnected", "room_left"], () => admin.emit("_disconnect", "/", false, poll.id));
+  await s.step("command: disconnect one socket", ["socket_disconnected", "room_left", "room_left"], () => admin.emit("_disconnect", "/", false, poll.id));
   await s.step(
     "command: disconnect the client of one socket",
     ["socket_disconnected", "socket_disconnected", "room_left", "room_left", "room_left"],
@@ -284,22 +304,37 @@ async function development() {
   );
 
   let last;
-  await s.step("another client connects", ["room_joined", "socket_connected"], async () => {
-    last = await s.client("last");
+  await s.step("a client connects through a proxy", ["room_joined", "socket_connected"], async () => {
+    last = await s.client("last", "/", { extraHeaders: { "cf-connecting-ip": "198.51.100.9", "x-forwarded-for": "203.0.113.7" } });
   });
   await s.step("the client disconnects from the namespace", ["socket_disconnected", "room_left"], () => last.disconnect());
-  await s.step("another client connects", ["room_joined", "socket_connected"], async () => {
+  await s.step("a client connects to lose its transport", ["room_joined", "socket_connected"], async () => {
     last = await s.client("lost");
   });
   await s.step("the transport closes", ["socket_disconnected", "room_left"], () => last.io.engine.transport.ws.terminate());
+  await s.step("two clients connect and join a room", ["room_joined", "socket_connected", "room_joined", "room_joined", "socket_connected", "room_joined"], async () => {
+    for (const name of ["one", "two"]) find(await s.client(name)).join("group");
+  });
+  await s.step("a client connects outside the room", ["room_joined", "socket_connected"], () => s.client("three"));
+  await s.step(
+    "command: disconnect the sockets of a room",
+    ["socket_disconnected", "socket_disconnected", "room_left", "room_left", "room_left", "room_left"],
+    () => admin.emit("_disconnect", "/", false, "group"),
+  );
+  await s.step(
+    "command: disconnect without a filter",
+    ["socket_disconnected", "socket_disconnected", "room_left", "room_left"],
+    () => admin.emit("_disconnect", "/", false),
+  );
   await s.step("a namespace is created and a client connects", ["room_joined", "socket_connected"], async () => {
     io.of("/late");
     await s.client("late", "/late");
   });
   await s.step("command: join in an unknown namespace", [], () => admin.emit("join", "/unknown", "red"));
   await s.step("statistics after disconnections", ["server_stats"], tick(s));
+  await s.step("a polling client connects again", ["room_joined", "socket_connected"], () => s.client("again", "/", { transport: "polling" }));
   await s.step("a second admin connects with the session ID", ["room_joined", "CONNECT", "socket_connected", "config", "all_sockets"], () => {
-    // The traffic of the first admin is not recorded any more.
+    // From here on the traffic of the second admin is recorded and not that of the first.
     admin.io.engine.off("data");
     s.admin("admin2", { sessionId: sessionID(s) });
   });
@@ -347,6 +382,16 @@ async function production() {
     socket.emit("hello");
     web.emit("hello");
   });
+  await s.step("commands: join, emit to the room and leave", [], async () => {
+    const { rooms } = s.io.of("/").sockets.get(web.id);
+    const notice = new Promise((resolve) => web.once("notice", resolve));
+    admin.emit("join", "/", "green", web.id);
+    admin.emit("emit", "/", "green", "notice", "text");
+    assert.equal(await notice, "text");
+    assert.ok(rooms.has("green"));
+    admin.emit("leave", "/", "green", web.id);
+    await until("left", () => !rooms.has("green"));
+  });
   await s.step("command: disconnect one socket", [], () => admin.emit("_disconnect", "/", false, web.id));
   assert.equal(web.connected, false);
   await s.step("statistics after a disconnection", ["server_stats"], tick(s));
@@ -379,6 +424,9 @@ async function authentication() {
   ]) {
     await s.step(title, ["CONNECT_ERROR"], () => s.admin(title, handshake));
   }
+  await s.step("the right credentials after the failures", ["session", "CONNECT", "config"], () => {
+    s.admin("admin", credentials).once("session", (id) => s.id(id, "0123456789abcdef"));
+  });
   return s.finish();
 }
 

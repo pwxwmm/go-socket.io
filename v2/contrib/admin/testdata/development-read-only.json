@@ -307,6 +307,48 @@
           ]
         }
       ]
+    },
+    {
+      "step": "end of the scenario",
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "server_stats",
+            {
+              "serverId": "server-1",
+              "hostname": "node-a",
+              "pid": 4242,
+              "uptime": 12.345678901,
+              "clientsCount": 2,
+              "pollingClientsCount": 0,
+              "aggregatedEvents": [
+                {
+                  "timestamp": 1767225603000,
+                  "type": "packetsOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225603000,
+                  "type": "bytesOut",
+                  "count": 936
+                }
+              ],
+              "namespaces": [
+                {
+                  "name": "/",
+                  "socketsCount": 1
+                },
+                {
+                  "name": "/admin",
+                  "socketsCount": 1
+                }
+              ]
+            }
+          ]
+        }
+      ]
     }
   ]
 }

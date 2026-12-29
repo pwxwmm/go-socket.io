@@ -248,13 +248,14 @@
                 "query": {
                   "room": "a,b",
                   "user": "web",
+                  "token": "secret",
                   "EIO": "4",
                   "transport": "websocket"
                 },
                 "issued": 1767225603000,
                 "secure": false,
                 "time": "Thu Jan 01 2026 00:00:03 GMT+0000 (Coordinated Universal Time)",
-                "url": "/socket.io/?room=a%2Cb&user=web&EIO=4&transport=websocket",
+                "url": "/socket.io/?room=a%2Cb&user=web&token=secret&EIO=4&transport=websocket",
                 "xdomain": false
               },
               "rooms": [
@@ -323,13 +324,14 @@
                 "query": {
                   "room": "a,b",
                   "user": "web",
+                  "token": "secret",
                   "EIO": "4",
                   "transport": "websocket"
                 },
                 "issued": 1767225604000,
                 "secure": false,
                 "time": "Thu Jan 01 2026 00:00:04 GMT+0000 (Coordinated Universal Time)",
-                "url": "/socket.io/?room=a%2Cb&user=web&EIO=4&transport=websocket",
+                "url": "/socket.io/?room=a%2Cb&user=web&token=secret&EIO=4&transport=websocket",
                 "xdomain": false
               },
               "rooms": [
@@ -506,7 +508,7 @@
                 {
                   "timestamp": 1767225603000,
                   "type": "bytesOut",
-                  "count": 939
+                  "count": 969
                 },
                 {
                   "timestamp": 1767225604000,
@@ -526,7 +528,7 @@
                 {
                   "timestamp": 1767225604000,
                   "type": "bytesOut",
-                  "count": 1063
+                  "count": 1093
                 },
                 {
                   "timestamp": 1767225605000,
@@ -698,6 +700,22 @@
       "received": []
     },
     {
+      "step": "a second socket joins a room",
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_joined",
+            "/",
+            "red",
+            "sio-poll------------",
+            "2026-01-01T00:00:14.000Z"
+          ]
+        }
+      ]
+    },
+    {
       "step": "the client emits",
       "received": [
         {
@@ -718,7 +736,7 @@
               },
               null
             ],
-            "2026-01-01T00:00:14.000Z"
+            "2026-01-01T00:00:15.000Z"
           ]
         }
       ]
@@ -736,7 +754,7 @@
             [
               "ping"
             ],
-            "2026-01-01T00:00:15.000Z"
+            "2026-01-01T00:00:16.000Z"
           ]
         }
       ]
@@ -755,7 +773,7 @@
               "ask",
               "q"
             ],
-            "2026-01-01T00:00:16.000Z"
+            "2026-01-01T00:00:17.000Z"
           ]
         }
       ]
@@ -784,7 +802,7 @@
               },
               "end"
             ],
-            "2026-01-01T00:00:17.000Z"
+            "2026-01-01T00:00:18.000Z"
           ],
           "attachments": [
             "AQID",
@@ -807,7 +825,7 @@
               "message",
               "hi"
             ],
-            "2026-01-01T00:00:18.000Z"
+            "2026-01-01T00:00:19.000Z"
           ]
         }
       ]
@@ -827,10 +845,10 @@
               1,
               "2",
               {
-                "at": "2026-01-01T00:00:19.000Z"
+                "at": "2026-01-01T00:00:20.000Z"
               }
             ],
-            "2026-01-01T00:00:19.000Z"
+            "2026-01-01T00:00:20.000Z"
           ]
         }
       ]
@@ -849,7 +867,7 @@
               "ask",
               "q"
             ],
-            "2026-01-01T00:00:20.000Z"
+            "2026-01-01T00:00:21.000Z"
           ]
         }
       ]
@@ -877,7 +895,7 @@
                 }
               }
             ],
-            "2026-01-01T00:00:21.000Z"
+            "2026-01-01T00:00:22.000Z"
           ],
           "attachments": [
             "AQID",
@@ -900,7 +918,21 @@
               "news",
               "red only"
             ],
-            "2026-01-01T00:00:22.000Z"
+            "2026-01-01T00:00:23.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "event_sent",
+            "/",
+            "sio-poll------------",
+            [
+              "news",
+              "red only"
+            ],
+            "2026-01-01T00:00:23.000Z"
           ]
         }
       ]
@@ -919,7 +951,7 @@
               "news",
               "all"
             ],
-            "2026-01-01T00:00:23.000Z"
+            "2026-01-01T00:00:24.000Z"
           ]
         },
         {
@@ -933,7 +965,7 @@
               "news",
               "all"
             ],
-            "2026-01-01T00:00:23.000Z"
+            "2026-01-01T00:00:24.000Z"
           ]
         },
         {
@@ -947,7 +979,7 @@
               "news",
               "all"
             ],
-            "2026-01-01T00:00:23.000Z"
+            "2026-01-01T00:00:24.000Z"
           ]
         }
       ]
@@ -975,7 +1007,7 @@
             "/",
             "green",
             "sio-web-------------",
-            "2026-01-01T00:00:24.000Z"
+            "2026-01-01T00:00:25.000Z"
           ]
         }
       ]
@@ -1003,7 +1035,7 @@
             "/",
             "green",
             "sio-web-------------",
-            "2026-01-01T00:00:25.000Z"
+            "2026-01-01T00:00:26.000Z"
           ]
         }
       ]
@@ -1030,7 +1062,7 @@
             "/",
             "all",
             "sio-web-------------",
-            "2026-01-01T00:00:26.000Z"
+            "2026-01-01T00:00:27.000Z"
           ]
         },
         {
@@ -1041,7 +1073,7 @@
             "/",
             "all",
             "sio-poll------------",
-            "2026-01-01T00:00:26.000Z"
+            "2026-01-01T00:00:27.000Z"
           ]
         },
         {
@@ -1052,7 +1084,7 @@
             "/",
             "all",
             "sio-stay------------",
-            "2026-01-01T00:00:26.000Z"
+            "2026-01-01T00:00:27.000Z"
           ]
         }
       ]
@@ -1079,7 +1111,7 @@
             "/",
             "all",
             "sio-web-------------",
-            "2026-01-01T00:00:27.000Z"
+            "2026-01-01T00:00:28.000Z"
           ]
         },
         {
@@ -1090,7 +1122,7 @@
             "/",
             "all",
             "sio-poll------------",
-            "2026-01-01T00:00:27.000Z"
+            "2026-01-01T00:00:28.000Z"
           ]
         },
         {
@@ -1101,7 +1133,185 @@
             "/",
             "all",
             "sio-stay------------",
-            "2026-01-01T00:00:27.000Z"
+            "2026-01-01T00:00:28.000Z"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "command: join the sockets of a room",
+      "sent": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "join",
+            "/",
+            "vip",
+            "red"
+          ]
+        }
+      ],
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_joined",
+            "/",
+            "vip",
+            "sio-web-------------",
+            "2026-01-01T00:00:29.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_joined",
+            "/",
+            "vip",
+            "sio-poll------------",
+            "2026-01-01T00:00:29.000Z"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "command: leave the sockets of a room",
+      "sent": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "leave",
+            "/",
+            "vip",
+            "red"
+          ]
+        }
+      ],
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_left",
+            "/",
+            "vip",
+            "sio-web-------------",
+            "2026-01-01T00:00:30.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_left",
+            "/",
+            "vip",
+            "sio-poll------------",
+            "2026-01-01T00:00:30.000Z"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "command: join with an empty filter",
+      "sent": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "join",
+            "/",
+            "empty",
+            ""
+          ]
+        }
+      ],
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_joined",
+            "/",
+            "empty",
+            "sio-web-------------",
+            "2026-01-01T00:00:31.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_joined",
+            "/",
+            "empty",
+            "sio-poll------------",
+            "2026-01-01T00:00:31.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_joined",
+            "/",
+            "empty",
+            "sio-stay------------",
+            "2026-01-01T00:00:31.000Z"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "command: leave with a null filter",
+      "sent": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "leave",
+            "/",
+            "empty",
+            null
+          ]
+        }
+      ],
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_left",
+            "/",
+            "empty",
+            "sio-web-------------",
+            "2026-01-01T00:00:32.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_left",
+            "/",
+            "empty",
+            "sio-poll------------",
+            "2026-01-01T00:00:32.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_left",
+            "/",
+            "empty",
+            "sio-stay------------",
+            "2026-01-01T00:00:32.000Z"
           ]
         }
       ]
@@ -1139,7 +1349,24 @@
                 "n": 1
               }
             ],
-            "2026-01-01T00:00:28.000Z"
+            "2026-01-01T00:00:33.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "event_sent",
+            "/",
+            "sio-poll------------",
+            [
+              "notice",
+              "text",
+              {
+                "n": 1
+              }
+            ],
+            "2026-01-01T00:00:33.000Z"
           ]
         }
       ]
@@ -1169,7 +1396,7 @@
             [
               "notice"
             ],
-            "2026-01-01T00:00:29.000Z"
+            "2026-01-01T00:00:34.000Z"
           ]
         }
       ]
@@ -1210,7 +1437,7 @@
                 "num": 0
               }
             ],
-            "2026-01-01T00:00:30.000Z"
+            "2026-01-01T00:00:35.000Z"
           ],
           "attachments": [
             "BQY="
@@ -1241,7 +1468,7 @@
             "/",
             "sio-poll------------",
             "server namespace disconnect",
-            "2026-01-01T00:00:31.000Z"
+            "2026-01-01T00:00:36.000Z"
           ]
         },
         {
@@ -1252,7 +1479,18 @@
             "/",
             "sio-poll------------",
             "sio-poll------------",
-            "2026-01-01T00:00:31.000Z"
+            "2026-01-01T00:00:36.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_left",
+            "/",
+            "red",
+            "sio-poll------------",
+            "2026-01-01T00:00:36.000Z"
           ]
         }
       ]
@@ -1280,7 +1518,7 @@
             "/",
             "sio-web-------------",
             "server namespace disconnect",
-            "2026-01-01T00:00:32.000Z"
+            "2026-01-01T00:00:37.000Z"
           ]
         },
         {
@@ -1291,7 +1529,7 @@
             "/chat",
             "sio-chat------------",
             "server namespace disconnect",
-            "2026-01-01T00:00:32.000Z"
+            "2026-01-01T00:00:37.000Z"
           ]
         },
         {
@@ -1302,7 +1540,7 @@
             "/",
             "sio-web-------------",
             "sio-web-------------",
-            "2026-01-01T00:00:32.000Z"
+            "2026-01-01T00:00:37.000Z"
           ]
         },
         {
@@ -1313,7 +1551,7 @@
             "/",
             "red",
             "sio-web-------------",
-            "2026-01-01T00:00:32.000Z"
+            "2026-01-01T00:00:37.000Z"
           ]
         },
         {
@@ -1324,13 +1562,13 @@
             "/chat",
             "sio-chat------------",
             "sio-chat------------",
-            "2026-01-01T00:00:32.000Z"
+            "2026-01-01T00:00:37.000Z"
           ]
         }
       ]
     },
     {
-      "step": "another client connects",
+      "step": "a client connects through a proxy",
       "received": [
         {
           "type": "EVENT",
@@ -1340,7 +1578,7 @@
             "/",
             "sio-last------------",
             "sio-last------------",
-            "2026-01-01T00:00:33.000Z"
+            "2026-01-01T00:00:38.000Z"
           ]
         },
         {
@@ -1355,8 +1593,10 @@
               "nsp": "/",
               "data": {},
               "handshake": {
-                "address": "127.0.0.1",
+                "address": "198.51.100.9",
                 "headers": {
+                  "cf-connecting-ip": "198.51.100.9",
+                  "x-forwarded-for": "203.0.113.7",
                   "sec-websocket-version": "13",
                   "sec-websocket-key": "AAAAAAAAAAAAAAAAAAAAAA==",
                   "connection": "Upgrade",
@@ -1368,9 +1608,9 @@
                   "EIO": "4",
                   "transport": "websocket"
                 },
-                "issued": 1767225633000,
+                "issued": 1767225638000,
                 "secure": false,
-                "time": "Thu Jan 01 2026 00:00:33 GMT+0000 (Coordinated Universal Time)",
+                "time": "Thu Jan 01 2026 00:00:38 GMT+0000 (Coordinated Universal Time)",
                 "url": "/socket.io/?EIO=4&transport=websocket",
                 "xdomain": false
               },
@@ -1378,7 +1618,7 @@
                 "sio-last------------"
               ]
             },
-            "2026-01-01T00:00:33.000Z"
+            "2026-01-01T00:00:38.000Z"
           ]
         }
       ]
@@ -1394,7 +1634,7 @@
             "/",
             "sio-last------------",
             "client namespace disconnect",
-            "2026-01-01T00:00:34.000Z"
+            "2026-01-01T00:00:39.000Z"
           ]
         },
         {
@@ -1405,13 +1645,13 @@
             "/",
             "sio-last------------",
             "sio-last------------",
-            "2026-01-01T00:00:34.000Z"
+            "2026-01-01T00:00:39.000Z"
           ]
         }
       ]
     },
     {
-      "step": "another client connects",
+      "step": "a client connects to lose its transport",
       "received": [
         {
           "type": "EVENT",
@@ -1421,7 +1661,7 @@
             "/",
             "sio-lost------------",
             "sio-lost------------",
-            "2026-01-01T00:00:35.000Z"
+            "2026-01-01T00:00:40.000Z"
           ]
         },
         {
@@ -1449,9 +1689,9 @@
                   "EIO": "4",
                   "transport": "websocket"
                 },
-                "issued": 1767225635000,
+                "issued": 1767225640000,
                 "secure": false,
-                "time": "Thu Jan 01 2026 00:00:35 GMT+0000 (Coordinated Universal Time)",
+                "time": "Thu Jan 01 2026 00:00:40 GMT+0000 (Coordinated Universal Time)",
                 "url": "/socket.io/?EIO=4&transport=websocket",
                 "xdomain": false
               },
@@ -1459,7 +1699,7 @@
                 "sio-lost------------"
               ]
             },
-            "2026-01-01T00:00:35.000Z"
+            "2026-01-01T00:00:40.000Z"
           ]
         }
       ]
@@ -1475,7 +1715,7 @@
             "/",
             "sio-lost------------",
             "transport close",
-            "2026-01-01T00:00:36.000Z"
+            "2026-01-01T00:00:41.000Z"
           ]
         },
         {
@@ -1486,7 +1726,329 @@
             "/",
             "sio-lost------------",
             "sio-lost------------",
-            "2026-01-01T00:00:36.000Z"
+            "2026-01-01T00:00:41.000Z"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "two clients connect and join a room",
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_joined",
+            "/",
+            "sio-one-------------",
+            "sio-one-------------",
+            "2026-01-01T00:00:42.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "socket_connected",
+            {
+              "id": "sio-one-------------",
+              "clientId": "eio-one-----",
+              "transport": "websocket",
+              "nsp": "/",
+              "data": {},
+              "handshake": {
+                "address": "127.0.0.1",
+                "headers": {
+                  "sec-websocket-version": "13",
+                  "sec-websocket-key": "AAAAAAAAAAAAAAAAAAAAAA==",
+                  "connection": "Upgrade",
+                  "upgrade": "websocket",
+                  "sec-websocket-extensions": "permessage-deflate; client_max_window_bits",
+                  "host": "127.0.0.1:50000"
+                },
+                "query": {
+                  "EIO": "4",
+                  "transport": "websocket"
+                },
+                "issued": 1767225642000,
+                "secure": false,
+                "time": "Thu Jan 01 2026 00:00:42 GMT+0000 (Coordinated Universal Time)",
+                "url": "/socket.io/?EIO=4&transport=websocket",
+                "xdomain": false
+              },
+              "rooms": [
+                "sio-one-------------"
+              ]
+            },
+            "2026-01-01T00:00:42.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_joined",
+            "/",
+            "group",
+            "sio-one-------------",
+            "2026-01-01T00:00:42.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_joined",
+            "/",
+            "sio-two-------------",
+            "sio-two-------------",
+            "2026-01-01T00:00:42.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "socket_connected",
+            {
+              "id": "sio-two-------------",
+              "clientId": "eio-two-----",
+              "transport": "websocket",
+              "nsp": "/",
+              "data": {},
+              "handshake": {
+                "address": "127.0.0.1",
+                "headers": {
+                  "sec-websocket-version": "13",
+                  "sec-websocket-key": "AAAAAAAAAAAAAAAAAAAAAA==",
+                  "connection": "Upgrade",
+                  "upgrade": "websocket",
+                  "sec-websocket-extensions": "permessage-deflate; client_max_window_bits",
+                  "host": "127.0.0.1:50000"
+                },
+                "query": {
+                  "EIO": "4",
+                  "transport": "websocket"
+                },
+                "issued": 1767225642000,
+                "secure": false,
+                "time": "Thu Jan 01 2026 00:00:42 GMT+0000 (Coordinated Universal Time)",
+                "url": "/socket.io/?EIO=4&transport=websocket",
+                "xdomain": false
+              },
+              "rooms": [
+                "sio-two-------------"
+              ]
+            },
+            "2026-01-01T00:00:42.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_joined",
+            "/",
+            "group",
+            "sio-two-------------",
+            "2026-01-01T00:00:42.000Z"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "a client connects outside the room",
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_joined",
+            "/",
+            "sio-three-----------",
+            "sio-three-----------",
+            "2026-01-01T00:00:43.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "socket_connected",
+            {
+              "id": "sio-three-----------",
+              "clientId": "eio-three---",
+              "transport": "websocket",
+              "nsp": "/",
+              "data": {},
+              "handshake": {
+                "address": "127.0.0.1",
+                "headers": {
+                  "sec-websocket-version": "13",
+                  "sec-websocket-key": "AAAAAAAAAAAAAAAAAAAAAA==",
+                  "connection": "Upgrade",
+                  "upgrade": "websocket",
+                  "sec-websocket-extensions": "permessage-deflate; client_max_window_bits",
+                  "host": "127.0.0.1:50000"
+                },
+                "query": {
+                  "EIO": "4",
+                  "transport": "websocket"
+                },
+                "issued": 1767225643000,
+                "secure": false,
+                "time": "Thu Jan 01 2026 00:00:43 GMT+0000 (Coordinated Universal Time)",
+                "url": "/socket.io/?EIO=4&transport=websocket",
+                "xdomain": false
+              },
+              "rooms": [
+                "sio-three-----------"
+              ]
+            },
+            "2026-01-01T00:00:43.000Z"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "command: disconnect the sockets of a room",
+      "sent": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "_disconnect",
+            "/",
+            false,
+            "group"
+          ]
+        }
+      ],
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "socket_disconnected",
+            "/",
+            "sio-one-------------",
+            "server namespace disconnect",
+            "2026-01-01T00:00:44.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "socket_disconnected",
+            "/",
+            "sio-two-------------",
+            "server namespace disconnect",
+            "2026-01-01T00:00:44.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_left",
+            "/",
+            "sio-one-------------",
+            "sio-one-------------",
+            "2026-01-01T00:00:44.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_left",
+            "/",
+            "group",
+            "sio-one-------------",
+            "2026-01-01T00:00:44.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_left",
+            "/",
+            "sio-two-------------",
+            "sio-two-------------",
+            "2026-01-01T00:00:44.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_left",
+            "/",
+            "group",
+            "sio-two-------------",
+            "2026-01-01T00:00:44.000Z"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "command: disconnect without a filter",
+      "sent": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "_disconnect",
+            "/",
+            false
+          ]
+        }
+      ],
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "socket_disconnected",
+            "/",
+            "sio-stay------------",
+            "server namespace disconnect",
+            "2026-01-01T00:00:45.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "socket_disconnected",
+            "/",
+            "sio-three-----------",
+            "server namespace disconnect",
+            "2026-01-01T00:00:45.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_left",
+            "/",
+            "sio-stay------------",
+            "sio-stay------------",
+            "2026-01-01T00:00:45.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_left",
+            "/",
+            "sio-three-----------",
+            "sio-three-----------",
+            "2026-01-01T00:00:45.000Z"
           ]
         }
       ]
@@ -1502,7 +2064,7 @@
             "/late",
             "sio-late------------",
             "sio-late------------",
-            "2026-01-01T00:00:37.000Z"
+            "2026-01-01T00:00:46.000Z"
           ]
         },
         {
@@ -1530,9 +2092,9 @@
                   "EIO": "4",
                   "transport": "websocket"
                 },
-                "issued": 1767225637000,
+                "issued": 1767225646000,
                 "secure": false,
-                "time": "Thu Jan 01 2026 00:00:37 GMT+0000 (Coordinated Universal Time)",
+                "time": "Thu Jan 01 2026 00:00:46 GMT+0000 (Coordinated Universal Time)",
                 "url": "/socket.io/?EIO=4&transport=websocket",
                 "xdomain": false
               },
@@ -1540,7 +2102,7 @@
                 "sio-late------------"
               ]
             },
-            "2026-01-01T00:00:37.000Z"
+            "2026-01-01T00:00:46.000Z"
           ]
         }
       ]
@@ -1573,8 +2135,8 @@
               "hostname": "node-a",
               "pid": 4242,
               "uptime": 12.345678901,
-              "clientsCount": 3,
-              "pollingClientsCount": 1,
+              "clientsCount": 2,
+              "pollingClientsCount": 0,
               "aggregatedEvents": [
                 {
                   "timestamp": 1767225607000,
@@ -1628,255 +2190,245 @@
                 },
                 {
                   "timestamp": 1767225614000,
-                  "type": "packetsIn",
-                  "count": 1
-                },
-                {
-                  "timestamp": 1767225614000,
-                  "type": "bytesIn",
-                  "count": 35
-                },
-                {
-                  "timestamp": 1767225614000,
                   "type": "packetsOut",
                   "count": 1
                 },
                 {
                   "timestamp": 1767225614000,
-                  "type": "bytesOut",
-                  "count": 115
-                },
-                {
-                  "timestamp": 1767225615000,
-                  "type": "packetsIn",
-                  "count": 1
-                },
-                {
-                  "timestamp": 1767225615000,
-                  "type": "bytesIn",
-                  "count": 9
-                },
-                {
-                  "timestamp": 1767225615000,
-                  "type": "packetsOut",
-                  "count": 1
-                },
-                {
-                  "timestamp": 1767225615000,
-                  "type": "bytesOut",
-                  "count": 89
-                },
-                {
-                  "timestamp": 1767225616000,
-                  "type": "packetsIn",
-                  "count": 1
-                },
-                {
-                  "timestamp": 1767225616000,
-                  "type": "bytesIn",
-                  "count": 13
-                },
-                {
-                  "timestamp": 1767225616000,
-                  "type": "packetsOut",
-                  "count": 1
-                },
-                {
-                  "timestamp": 1767225616000,
-                  "type": "bytesOut",
-                  "count": 92
-                },
-                {
-                  "timestamp": 1767225617000,
-                  "type": "packetsIn",
-                  "count": 3
-                },
-                {
-                  "timestamp": 1767225617000,
-                  "type": "bytesIn",
-                  "count": 94
-                },
-                {
-                  "timestamp": 1767225617000,
-                  "type": "packetsOut",
-                  "count": 3
-                },
-                {
-                  "timestamp": 1767225617000,
-                  "type": "bytesOut",
-                  "count": 174
-                },
-                {
-                  "timestamp": 1767225618000,
-                  "type": "packetsIn",
-                  "count": 1
-                },
-                {
-                  "timestamp": 1767225618000,
-                  "type": "bytesIn",
-                  "count": 23
-                },
-                {
-                  "timestamp": 1767225618000,
-                  "type": "packetsOut",
-                  "count": 1
-                },
-                {
-                  "timestamp": 1767225618000,
-                  "type": "bytesOut",
-                  "count": 101
-                },
-                {
-                  "timestamp": 1767225619000,
-                  "type": "packetsOut",
-                  "count": 2
-                },
-                {
-                  "timestamp": 1767225619000,
-                  "type": "bytesOut",
-                  "count": 176
-                },
-                {
-                  "timestamp": 1767225620000,
-                  "type": "packetsOut",
-                  "count": 2
-                },
-                {
-                  "timestamp": 1767225620000,
-                  "type": "bytesOut",
-                  "count": 101
-                },
-                {
-                  "timestamp": 1767225621000,
-                  "type": "packetsOut",
-                  "count": 6
-                },
-                {
-                  "timestamp": 1767225621000,
-                  "type": "bytesOut",
-                  "count": 248
-                },
-                {
-                  "timestamp": 1767225622000,
-                  "type": "packetsOut",
-                  "count": 2
-                },
-                {
-                  "timestamp": 1767225622000,
-                  "type": "bytesOut",
-                  "count": 116
-                },
-                {
-                  "timestamp": 1767225623000,
-                  "type": "packetsOut",
-                  "count": 6
-                },
-                {
-                  "timestamp": 1767225623000,
-                  "type": "bytesOut",
-                  "count": 318
-                },
-                {
-                  "timestamp": 1767225624000,
-                  "type": "packetsIn",
-                  "count": 1
-                },
-                {
-                  "timestamp": 1767225624000,
-                  "type": "bytesIn",
-                  "count": 51
-                },
-                {
-                  "timestamp": 1767225624000,
-                  "type": "packetsOut",
-                  "count": 1
-                },
-                {
-                  "timestamp": 1767225624000,
-                  "type": "bytesOut",
-                  "count": 85
-                },
-                {
-                  "timestamp": 1767225625000,
-                  "type": "packetsIn",
-                  "count": 1
-                },
-                {
-                  "timestamp": 1767225625000,
-                  "type": "bytesIn",
-                  "count": 52
-                },
-                {
-                  "timestamp": 1767225625000,
-                  "type": "packetsOut",
-                  "count": 1
-                },
-                {
-                  "timestamp": 1767225625000,
                   "type": "bytesOut",
                   "count": 83
                 },
                 {
+                  "timestamp": 1767225615000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225615000,
+                  "type": "bytesIn",
+                  "count": 35
+                },
+                {
+                  "timestamp": 1767225615000,
+                  "type": "packetsOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225615000,
+                  "type": "bytesOut",
+                  "count": 115
+                },
+                {
+                  "timestamp": 1767225616000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225616000,
+                  "type": "bytesIn",
+                  "count": 9
+                },
+                {
+                  "timestamp": 1767225616000,
+                  "type": "packetsOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225616000,
+                  "type": "bytesOut",
+                  "count": 89
+                },
+                {
+                  "timestamp": 1767225617000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225617000,
+                  "type": "bytesIn",
+                  "count": 13
+                },
+                {
+                  "timestamp": 1767225617000,
+                  "type": "packetsOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225617000,
+                  "type": "bytesOut",
+                  "count": 92
+                },
+                {
+                  "timestamp": 1767225618000,
+                  "type": "packetsIn",
+                  "count": 3
+                },
+                {
+                  "timestamp": 1767225618000,
+                  "type": "bytesIn",
+                  "count": 94
+                },
+                {
+                  "timestamp": 1767225618000,
+                  "type": "packetsOut",
+                  "count": 3
+                },
+                {
+                  "timestamp": 1767225618000,
+                  "type": "bytesOut",
+                  "count": 174
+                },
+                {
+                  "timestamp": 1767225619000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225619000,
+                  "type": "bytesIn",
+                  "count": 23
+                },
+                {
+                  "timestamp": 1767225619000,
+                  "type": "packetsOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225619000,
+                  "type": "bytesOut",
+                  "count": 101
+                },
+                {
+                  "timestamp": 1767225620000,
+                  "type": "packetsOut",
+                  "count": 2
+                },
+                {
+                  "timestamp": 1767225620000,
+                  "type": "bytesOut",
+                  "count": 176
+                },
+                {
+                  "timestamp": 1767225621000,
+                  "type": "packetsOut",
+                  "count": 2
+                },
+                {
+                  "timestamp": 1767225621000,
+                  "type": "bytesOut",
+                  "count": 101
+                },
+                {
+                  "timestamp": 1767225622000,
+                  "type": "packetsOut",
+                  "count": 6
+                },
+                {
+                  "timestamp": 1767225622000,
+                  "type": "bytesOut",
+                  "count": 248
+                },
+                {
+                  "timestamp": 1767225623000,
+                  "type": "packetsOut",
+                  "count": 4
+                },
+                {
+                  "timestamp": 1767225623000,
+                  "type": "bytesOut",
+                  "count": 232
+                },
+                {
+                  "timestamp": 1767225624000,
+                  "type": "packetsOut",
+                  "count": 6
+                },
+                {
+                  "timestamp": 1767225624000,
+                  "type": "bytesOut",
+                  "count": 318
+                },
+                {
+                  "timestamp": 1767225625000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225625000,
+                  "type": "bytesIn",
+                  "count": 51
+                },
+                {
+                  "timestamp": 1767225625000,
+                  "type": "packetsOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225625000,
+                  "type": "bytesOut",
+                  "count": 85
+                },
+                {
                   "timestamp": 1767225626000,
                   "type": "packetsIn",
                   "count": 1
                 },
                 {
                   "timestamp": 1767225626000,
+                  "type": "bytesIn",
+                  "count": 52
+                },
+                {
+                  "timestamp": 1767225626000,
+                  "type": "packetsOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225626000,
+                  "type": "bytesOut",
+                  "count": 83
+                },
+                {
+                  "timestamp": 1767225627000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225627000,
                   "type": "bytesIn",
                   "count": 26
                 },
                 {
-                  "timestamp": 1767225626000,
+                  "timestamp": 1767225627000,
                   "type": "packetsOut",
                   "count": 3
                 },
                 {
-                  "timestamp": 1767225626000,
+                  "timestamp": 1767225627000,
                   "type": "bytesOut",
                   "count": 249
                 },
                 {
-                  "timestamp": 1767225627000,
+                  "timestamp": 1767225628000,
                   "type": "packetsIn",
                   "count": 1
                 },
                 {
-                  "timestamp": 1767225627000,
+                  "timestamp": 1767225628000,
                   "type": "bytesIn",
                   "count": 27
                 },
                 {
-                  "timestamp": 1767225627000,
+                  "timestamp": 1767225628000,
                   "type": "packetsOut",
                   "count": 3
                 },
                 {
-                  "timestamp": 1767225627000,
+                  "timestamp": 1767225628000,
                   "type": "bytesOut",
                   "count": 243
                 },
                 {
-                  "timestamp": 1767225628000,
-                  "type": "packetsIn",
-                  "count": 1
-                },
-                {
-                  "timestamp": 1767225628000,
-                  "type": "bytesIn",
-                  "count": 50
-                },
-                {
-                  "timestamp": 1767225628000,
-                  "type": "packetsOut",
-                  "count": 2
-                },
-                {
-                  "timestamp": 1767225628000,
-                  "type": "bytesOut",
-                  "count": 128
-                },
-                {
                   "timestamp": 1767225629000,
                   "type": "packetsIn",
                   "count": 1
@@ -1884,7 +2436,7 @@
                 {
                   "timestamp": 1767225629000,
                   "type": "bytesIn",
-                  "count": 38
+                  "count": 32
                 },
                 {
                   "timestamp": 1767225629000,
@@ -1894,22 +2446,22 @@
                 {
                   "timestamp": 1767225629000,
                   "type": "bytesOut",
-                  "count": 108
+                  "count": 166
                 },
                 {
                   "timestamp": 1767225630000,
                   "type": "packetsIn",
-                  "count": 2
+                  "count": 1
                 },
                 {
                   "timestamp": 1767225630000,
                   "type": "bytesIn",
-                  "count": 84
+                  "count": 33
                 },
                 {
                   "timestamp": 1767225630000,
                   "type": "packetsOut",
-                  "count": 4
+                  "count": 2
                 },
                 {
                   "timestamp": 1767225630000,
@@ -1924,7 +2476,7 @@
                 {
                   "timestamp": 1767225631000,
                   "type": "bytesIn",
-                  "count": 56
+                  "count": 31
                 },
                 {
                   "timestamp": 1767225631000,
@@ -1934,13 +2486,7 @@
                 {
                   "timestamp": 1767225631000,
                   "type": "bytesOut",
-                  "count": 214
-                },
-                {
-                  "timestamp": 1767225631000,
-                  "type": "rawDisconnection",
-                  "subType": "transport close",
-                  "count": 1
+                  "count": 255
                 },
                 {
                   "timestamp": 1767225632000,
@@ -1950,148 +2496,356 @@
                 {
                   "timestamp": 1767225632000,
                   "type": "bytesIn",
-                  "count": 55
+                  "count": 34
                 },
                 {
                   "timestamp": 1767225632000,
                   "type": "packetsOut",
-                  "count": 7
+                  "count": 3
                 },
                 {
                   "timestamp": 1767225632000,
                   "type": "bytesOut",
+                  "count": 249
+                },
+                {
+                  "timestamp": 1767225633000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225633000,
+                  "type": "bytesIn",
+                  "count": 50
+                },
+                {
+                  "timestamp": 1767225633000,
+                  "type": "packetsOut",
+                  "count": 4
+                },
+                {
+                  "timestamp": 1767225633000,
+                  "type": "bytesOut",
+                  "count": 256
+                },
+                {
+                  "timestamp": 1767225634000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225634000,
+                  "type": "bytesIn",
+                  "count": 38
+                },
+                {
+                  "timestamp": 1767225634000,
+                  "type": "packetsOut",
+                  "count": 2
+                },
+                {
+                  "timestamp": 1767225634000,
+                  "type": "bytesOut",
+                  "count": 108
+                },
+                {
+                  "timestamp": 1767225635000,
+                  "type": "packetsIn",
+                  "count": 2
+                },
+                {
+                  "timestamp": 1767225635000,
+                  "type": "bytesIn",
+                  "count": 84
+                },
+                {
+                  "timestamp": 1767225635000,
+                  "type": "packetsOut",
+                  "count": 4
+                },
+                {
+                  "timestamp": 1767225635000,
+                  "type": "bytesOut",
+                  "count": 162
+                },
+                {
+                  "timestamp": 1767225636000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225636000,
+                  "type": "bytesIn",
+                  "count": 56
+                },
+                {
+                  "timestamp": 1767225636000,
+                  "type": "packetsOut",
+                  "count": 4
+                },
+                {
+                  "timestamp": 1767225636000,
+                  "type": "bytesOut",
+                  "count": 295
+                },
+                {
+                  "timestamp": 1767225636000,
+                  "type": "rawDisconnection",
+                  "subType": "transport close",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225637000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225637000,
+                  "type": "bytesIn",
+                  "count": 55
+                },
+                {
+                  "timestamp": 1767225637000,
+                  "type": "packetsOut",
+                  "count": 7
+                },
+                {
+                  "timestamp": 1767225637000,
+                  "type": "bytesOut",
                   "count": 523
                 },
                 {
-                  "timestamp": 1767225632000,
+                  "timestamp": 1767225637000,
                   "type": "rawDisconnection",
                   "subType": "forced close",
                   "count": 1
                 },
                 {
-                  "timestamp": 1767225633000,
+                  "timestamp": 1767225638000,
                   "type": "rawConnection",
                   "count": 1
                 },
                 {
-                  "timestamp": 1767225633000,
+                  "timestamp": 1767225638000,
                   "type": "packetsIn",
                   "count": 1
                 },
                 {
-                  "timestamp": 1767225633000,
+                  "timestamp": 1767225638000,
                   "type": "bytesIn",
                   "count": 1
                 },
                 {
-                  "timestamp": 1767225633000,
+                  "timestamp": 1767225638000,
                   "type": "packetsOut",
                   "count": 3
                 },
                 {
-                  "timestamp": 1767225633000,
+                  "timestamp": 1767225638000,
                   "type": "bytesOut",
-                  "count": 801
+                  "count": 870
                 },
                 {
-                  "timestamp": 1767225634000,
+                  "timestamp": 1767225639000,
                   "type": "packetsIn",
                   "count": 1
                 },
                 {
-                  "timestamp": 1767225634000,
+                  "timestamp": 1767225639000,
                   "type": "bytesIn",
                   "count": 1
                 },
                 {
-                  "timestamp": 1767225634000,
+                  "timestamp": 1767225639000,
                   "type": "packetsOut",
                   "count": 2
                 },
                 {
-                  "timestamp": 1767225634000,
+                  "timestamp": 1767225639000,
                   "type": "bytesOut",
                   "count": 213
                 },
                 {
-                  "timestamp": 1767225634000,
+                  "timestamp": 1767225639000,
                   "type": "rawDisconnection",
                   "subType": "transport close",
                   "count": 1
                 },
                 {
-                  "timestamp": 1767225635000,
+                  "timestamp": 1767225640000,
                   "type": "rawConnection",
                   "count": 1
                 },
                 {
-                  "timestamp": 1767225635000,
+                  "timestamp": 1767225640000,
                   "type": "packetsIn",
                   "count": 1
                 },
                 {
-                  "timestamp": 1767225635000,
+                  "timestamp": 1767225640000,
                   "type": "bytesIn",
                   "count": 1
                 },
                 {
-                  "timestamp": 1767225635000,
+                  "timestamp": 1767225640000,
                   "type": "packetsOut",
                   "count": 3
                 },
                 {
-                  "timestamp": 1767225635000,
+                  "timestamp": 1767225640000,
                   "type": "bytesOut",
                   "count": 801
                 },
                 {
-                  "timestamp": 1767225636000,
+                  "timestamp": 1767225641000,
                   "type": "packetsOut",
                   "count": 2
                 },
                 {
-                  "timestamp": 1767225636000,
+                  "timestamp": 1767225641000,
                   "type": "bytesOut",
                   "count": 201
                 },
                 {
-                  "timestamp": 1767225636000,
+                  "timestamp": 1767225641000,
                   "type": "rawDisconnection",
                   "subType": "transport close",
                   "count": 1
                 },
                 {
-                  "timestamp": 1767225637000,
+                  "timestamp": 1767225642000,
+                  "type": "rawConnection",
+                  "count": 2
+                },
+                {
+                  "timestamp": 1767225642000,
+                  "type": "packetsIn",
+                  "count": 2
+                },
+                {
+                  "timestamp": 1767225642000,
+                  "type": "bytesIn",
+                  "count": 2
+                },
+                {
+                  "timestamp": 1767225642000,
+                  "type": "packetsOut",
+                  "count": 8
+                },
+                {
+                  "timestamp": 1767225642000,
+                  "type": "bytesOut",
+                  "count": 1772
+                },
+                {
+                  "timestamp": 1767225643000,
                   "type": "rawConnection",
                   "count": 1
                 },
                 {
-                  "timestamp": 1767225637000,
+                  "timestamp": 1767225643000,
                   "type": "packetsIn",
                   "count": 1
                 },
                 {
-                  "timestamp": 1767225637000,
+                  "timestamp": 1767225643000,
                   "type": "bytesIn",
-                  "count": 7
+                  "count": 1
                 },
                 {
-                  "timestamp": 1767225637000,
+                  "timestamp": 1767225643000,
                   "type": "packetsOut",
                   "count": 3
                 },
                 {
-                  "timestamp": 1767225637000,
+                  "timestamp": 1767225643000,
                   "type": "bytesOut",
-                  "count": 815
+                  "count": 801
                 },
                 {
-                  "timestamp": 1767225638000,
+                  "timestamp": 1767225644000,
                   "type": "packetsIn",
                   "count": 1
                 },
                 {
-                  "timestamp": 1767225638000,
+                  "timestamp": 1767225644000,
+                  "type": "bytesIn",
+                  "count": 41
+                },
+                {
+                  "timestamp": 1767225644000,
+                  "type": "packetsOut",
+                  "count": 8
+                },
+                {
+                  "timestamp": 1767225644000,
+                  "type": "bytesOut",
+                  "count": 594
+                },
+                {
+                  "timestamp": 1767225644000,
+                  "type": "rawDisconnection",
+                  "subType": "transport close",
+                  "count": 2
+                },
+                {
+                  "timestamp": 1767225645000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225645000,
+                  "type": "bytesIn",
+                  "count": 33
+                },
+                {
+                  "timestamp": 1767225645000,
+                  "type": "packetsOut",
+                  "count": 6
+                },
+                {
+                  "timestamp": 1767225645000,
+                  "type": "bytesOut",
+                  "count": 428
+                },
+                {
+                  "timestamp": 1767225645000,
+                  "type": "rawDisconnection",
+                  "subType": "transport close",
+                  "count": 2
+                },
+                {
+                  "timestamp": 1767225646000,
+                  "type": "rawConnection",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225646000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225646000,
+                  "type": "bytesIn",
+                  "count": 7
+                },
+                {
+                  "timestamp": 1767225646000,
+                  "type": "packetsOut",
+                  "count": 3
+                },
+                {
+                  "timestamp": 1767225646000,
+                  "type": "bytesOut",
+                  "count": 815
+                },
+                {
+                  "timestamp": 1767225647000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225647000,
                   "type": "bytesIn",
                   "count": 33
                 }
@@ -2099,7 +2853,7 @@
               "namespaces": [
                 {
                   "name": "/",
-                  "socketsCount": 1
+                  "socketsCount": 0
                 },
                 {
                   "name": "/chat",
@@ -2124,6 +2878,58 @@
       ]
     },
     {
+      "step": "a polling client connects again",
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "room_joined",
+            "/",
+            "sio-again-----------",
+            "sio-again-----------",
+            "2026-01-01T00:00:49.000Z"
+          ]
+        },
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "socket_connected",
+            {
+              "id": "sio-again-----------",
+              "clientId": "eio-again---",
+              "transport": "polling",
+              "nsp": "/",
+              "data": {},
+              "handshake": {
+                "address": "127.0.0.1",
+                "headers": {
+                  "user-agent": "node-XMLHttpRequest",
+                  "accept": "*/*",
+                  "host": "127.0.0.1:50000",
+                  "connection": "close"
+                },
+                "query": {
+                  "EIO": "4",
+                  "transport": "polling"
+                },
+                "issued": 1767225649000,
+                "secure": false,
+                "time": "Thu Jan 01 2026 00:00:49 GMT+0000 (Coordinated Universal Time)",
+                "url": "/socket.io/?EIO=4&transport=polling",
+                "xdomain": false
+              },
+              "rooms": [
+                "sio-again-----------"
+              ]
+            },
+            "2026-01-01T00:00:49.000Z"
+          ]
+        }
+      ]
+    },
+    {
       "step": "a second admin connects with the session ID",
       "sent": [
         {
@@ -2143,7 +2949,7 @@
             "/admin",
             "sio-admin2----------",
             "sio-admin2----------",
-            "2026-01-01T00:00:40.000Z"
+            "2026-01-01T00:00:50.000Z"
           ]
         },
         {
@@ -2178,9 +2984,9 @@
                   "EIO": "4",
                   "transport": "websocket"
                 },
-                "issued": 1767225640000,
+                "issued": 1767225650000,
                 "secure": false,
-                "time": "Thu Jan 01 2026 00:00:40 GMT+0000 (Coordinated Universal Time)",
+                "time": "Thu Jan 01 2026 00:00:50 GMT+0000 (Coordinated Universal Time)",
                 "url": "/socket.io/?EIO=4&transport=websocket",
                 "xdomain": false
               },
@@ -2188,7 +2994,7 @@
                 "sio-admin2----------"
               ]
             },
-            "2026-01-01T00:00:40.000Z"
+            "2026-01-01T00:00:50.000Z"
           ]
         },
         {
@@ -2218,8 +3024,8 @@
             "all_sockets",
             [
               {
-                "id": "sio-stay------------",
-                "clientId": "eio-stay----",
+                "id": "sio-again-----------",
+                "clientId": "eio-again---",
                 "transport": "polling",
                 "nsp": "/",
                 "data": {},
@@ -2235,14 +3041,14 @@
                     "EIO": "4",
                     "transport": "polling"
                   },
-                  "issued": 1767225606000,
+                  "issued": 1767225649000,
                   "secure": false,
-                  "time": "Thu Jan 01 2026 00:00:06 GMT+0000 (Coordinated Universal Time)",
+                  "time": "Thu Jan 01 2026 00:00:49 GMT+0000 (Coordinated Universal Time)",
                   "url": "/socket.io/?EIO=4&transport=polling",
                   "xdomain": false
                 },
                 "rooms": [
-                  "sio-stay------------"
+                  "sio-again-----------"
                 ]
               },
               {
@@ -2295,9 +3101,9 @@
                     "EIO": "4",
                     "transport": "websocket"
                   },
-                  "issued": 1767225640000,
+                  "issued": 1767225650000,
                   "secure": false,
-                  "time": "Thu Jan 01 2026 00:00:40 GMT+0000 (Coordinated Universal Time)",
+                  "time": "Thu Jan 01 2026 00:00:50 GMT+0000 (Coordinated Universal Time)",
                   "url": "/socket.io/?EIO=4&transport=websocket",
                   "xdomain": false
                 },
@@ -2325,9 +3131,9 @@
                     "EIO": "4",
                     "transport": "websocket"
                   },
-                  "issued": 1767225637000,
+                  "issued": 1767225646000,
                   "secure": false,
-                  "time": "Thu Jan 01 2026 00:00:37 GMT+0000 (Coordinated Universal Time)",
+                  "time": "Thu Jan 01 2026 00:00:46 GMT+0000 (Coordinated Universal Time)",
                   "url": "/socket.io/?EIO=4&transport=websocket",
                   "xdomain": false
                 },
@@ -2336,6 +3142,110 @@
                 ]
               }
             ]
+          ]
+        }
+      ]
+    },
+    {
+      "step": "end of the scenario",
+      "received": [
+        {
+          "type": "EVENT",
+          "nsp": "/admin",
+          "data": [
+            "server_stats",
+            {
+              "serverId": "server-1",
+              "hostname": "node-a",
+              "pid": 4242,
+              "uptime": 12.345678901,
+              "clientsCount": 4,
+              "pollingClientsCount": 1,
+              "aggregatedEvents": [
+                {
+                  "timestamp": 1767225648000,
+                  "type": "packetsOut",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225648000,
+                  "type": "bytesOut",
+                  "count": 8650
+                },
+                {
+                  "timestamp": 1767225649000,
+                  "type": "rawConnection",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225649000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225649000,
+                  "type": "bytesIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225649000,
+                  "type": "packetsOut",
+                  "count": 3
+                },
+                {
+                  "timestamp": 1767225649000,
+                  "type": "bytesOut",
+                  "count": 673
+                },
+                {
+                  "timestamp": 1767225650000,
+                  "type": "rawConnection",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225650000,
+                  "type": "packetsIn",
+                  "count": 1
+                },
+                {
+                  "timestamp": 1767225650000,
+                  "type": "bytesIn",
+                  "count": 40
+                },
+                {
+                  "timestamp": 1767225650000,
+                  "type": "packetsOut",
+                  "count": 7
+                },
+                {
+                  "timestamp": 1767225650000,
+                  "type": "bytesOut",
+                  "count": 4110
+                }
+              ],
+              "namespaces": [
+                {
+                  "name": "/",
+                  "socketsCount": 1
+                },
+                {
+                  "name": "/chat",
+                  "socketsCount": 0
+                },
+                {
+                  "name": "/admin",
+                  "socketsCount": 2
+                },
+                {
+                  "name": "/late",
+                  "socketsCount": 1
+                },
+                {
+                  "name": "/unknown",
+                  "socketsCount": 0
+                }
+              ]
+            }
           ]
         }
       ]
