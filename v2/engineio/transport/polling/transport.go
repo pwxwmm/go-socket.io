@@ -90,7 +90,11 @@ func (t *Transport) Dial(u *url.URL, requestHeader http.Header) (transport.Conn,
 		client = Default.Client
 	}
 
-	return dial(client, u, requestHeader, t.MaxPayload)
+	conn, err := dial(client, u, requestHeader, t.MaxPayload)
+	if err != nil {
+		return nil, err // not the nil *clientConn, which would be a Conn that is not nil
+	}
+	return conn, nil
 }
 
 func dial(client *http.Client, url *url.URL, requestHeader http.Header, maxPayload int) (*clientConn, error) {
