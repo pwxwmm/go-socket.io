@@ -491,8 +491,18 @@ func TestOutboundLimits(t *testing.T) {
 		q.done(taken)
 		require.Equal(t, [2]int{0, 0}, [2]int{q.count, q.bytes})
 		require.NoError(t, q.push(group{size: 10}))
+		require.True(t, q.unsent())
 		q.take(0)
+		require.True(t, q.unsent(), "a message being written")
 		require.ErrorIs(t, q.push(group{size: 1}), ErrWriteBufferFull)
+		require.False(t, q.unsent(), "closed")
+
+		q = newOutbound(2, 10)
+		require.NoError(t, q.push(group{size: 1}))
+		q.seal()
+		require.True(t, q.unsent())
+		q.done(q.take(0))
+		require.False(t, q.unsent(), "written")
 	})
 
 	t.Run("answers of the server", func(t *testing.T) {
@@ -985,6 +995,25 @@ func TestServerEnd(t *testing.T) {
 		cancel()
 		require.NoError(t, f.srv.Shutdown(ctx))
 		require.False(t, s.Connected())
+	})
+
+	// Another goroutine is closing the session, as its writer does when it sees the drain
+	// first, and has not finished.
+	t.Run("an ended ctx during a close", func(t *testing.T) {
+		held, release := make(chan struct{}), make(chan struct{})
+		f := start(t, Options{})
+		f.log.watch("engineio: session close", func() { close(held); <-release })
+		f.namespace("/")
+		_, s := f.connectPoller()
+		closed := make(chan struct{})
+		go func() { defer close(closed); s.ses.end(reasonTransportClose) }()
+		receive(t, held)
+		ctx, cancel := context.WithCancel(bg)
+		cancel()
+		err := f.srv.Shutdown(ctx)
+		close(release)
+		receive(t, closed)
+		require.NoError(t, err, "nothing was queued")
 	})
 
 	t.Run("Close", func(t *testing.T) {

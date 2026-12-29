@@ -335,7 +335,8 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 	err := wait(ctx, s.idle)
 	for _, ses := range open {
-		if ended := wait(ctx, ses.done); err == nil {
+		// A session without a queue has ended in time, whichever goroutine is closing it.
+		if ended := wait(ctx, ses.done); err == nil && ses.out.unsent() {
 			err = ended
 		}
 		ses.end(reasonShutdown)

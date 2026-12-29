@@ -209,6 +209,14 @@ func (q *outbound) seal() (drained bool) {
 	return q.count == 0
 }
 
+// unsent reports whether a queue that nobody has closed holds a group or has one being
+// written.
+func (q *outbound) unsent() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return !q.closed && q.count > 0
+}
+
 // close discards what is queued.
 func (q *outbound) close() {
 	q.mu.Lock()
