@@ -54,7 +54,7 @@
 // root package); "socketio: handler panic", with the stack, for a recovered panic
 // of a server callback whose namespace has no OnError, connect middleware and
 // OnConnect included; "socketio: error handler panic", with the stack, for a
-// panic of an OnError itself, the Go client's included; and "engineio: request rejected" for a
+// panic of a server's OnError itself; and "engineio: request rejected" for a
 // websocket upgrade request through a ResponseWriter that is not an
 // http.Hijacker and for a session that a running server could not create (its
 // ID generator returned an empty or duplicate ID, or setting the transport's
@@ -64,7 +64,8 @@
 // connects to that namespace, and the full write buffer once for a session. A
 // client that does not read what the server sends it can cause the full write
 // buffer. The Go client logs "socketio: handler panic", with the stack, for a
-// panic of a typed handler or of OnDisconnect when its namespace has no OnError.
+// panic of a typed handler or of OnDisconnect when its namespace has no OnError,
+// and "socketio: error handler panic", with the stack, for a panic of its OnError.
 //
 // Expected closure of a session (EOF, a closed connection, a peer close, a
 // ping timeout and any failure after a close started other than a recovered
