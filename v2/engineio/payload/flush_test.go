@@ -2,6 +2,7 @@ package payload
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -198,7 +199,7 @@ func TestFlushOutAdmitsNextPollDuringWrite(t *testing.T) {
 	require.NoError(t, err)
 	overlapping := make(chan error, 1) // a regression would leave this poll waiting
 	go func() { overlapping <- p.FlushOut(io.Discard) }()
-	require.ErrorIs(t, result(t, overlapping), errOverlap, "a poll during the wait of another")
+	require.ErrorIs(t, result(t, overlapping), ErrOverlap, "a poll during the wait of another")
 	_, _ = w.Write([]byte("a"))
 	a := make(chan error, 1)
 	go func() { a <- w.Close() }()
@@ -408,4 +409,29 @@ func TestPayloadConcurrentWritersAndFeeds(t *testing.T) {
 		delivered += len(strings.Split(body.String(), string(separator)))
 	}
 	wg.Wait()
+}
+
+// TestFlushOutContextCancelled: a context that ends before the hand-over of the body fails
+// the FlushOut and its writers and closes the payload; nothing is written.
+func TestFlushOutContextCancelled(t *testing.T) {
+	for _, held := range []bool{false, true} { // whether a writer holds a ticket
+		p := New(0, 0)
+		ctx, cancel := context.WithCancel(context.Background())
+		var body bytes.Buffer
+		flushed := make(chan error, 1)
+		go func() { flushed <- p.FlushOutContext(ctx, &body) }()
+		var w io.WriteCloser
+		if held {
+			var err error
+			w, err = p.NextWriter(frame.String, packet.MESSAGE)
+			require.NoError(t, err)
+		}
+		cancel()
+		require.ErrorIs(t, result(t, flushed), errPollCancelled)
+		if held {
+			require.ErrorIs(t, w.Close(), errPollCancelled)
+		}
+		assert.True(t, p.Closed())
+		assert.Empty(t, body.String())
+	}
 }

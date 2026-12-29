@@ -94,7 +94,7 @@ func (p *Payload) FeedIn(r io.Reader) error {
 	}
 
 	if !atomic.CompareAndSwapInt32(&p.feeding, 0, 1) {
-		return newOpError("read", errOverlap)
+		return newOpError("read", ErrOverlap)
 	}
 	defer atomic.StoreInt32(&p.feeding, 0)
 
@@ -225,6 +225,16 @@ func (p *Payload) Close() error {
 		close(p.close)
 	})
 	return nil
+}
+
+// Closed reports whether Close has been called or a failure has closed the payload.
+func (p *Payload) Closed() bool {
+	select {
+	case <-p.close:
+		return true
+	default:
+		return false
+	}
 }
 
 // Store stores a error in payload, and block all other request.

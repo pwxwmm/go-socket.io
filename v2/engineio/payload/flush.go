@@ -2,6 +2,7 @@ package payload
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"sync"
@@ -134,10 +135,15 @@ func (p *Payload) submit(f *flush, pkt Packet) error {
 	}
 }
 
-// FlushOut writes the queued packets to w as one polling body and returns when
+// FlushOut is FlushOutContext with a context that is never cancelled.
+func (p *Payload) FlushOut(w io.Writer) error {
+	return p.FlushOutContext(context.Background(), w)
+}
+
+// FlushOutContext writes the queued packets to w as one polling body and returns when
 // the write ended.
 //
-// A FlushOut called while another one waits for packets returns an overlap error:
+// A FlushOut called while another one waits for packets returns ErrOverlap:
 // one poll waits at a time. The wait ends when the body is handed to w, so a
 // FlushOut called from then on is admitted, although the earlier call has not
 // returned. A peer can have read the whole body, and can send its next poll,
@@ -155,8 +161,10 @@ func (p *Payload) submit(f *flush, pkt Packet) error {
 // If the deadline set by SetWriteDeadline passes before the body is handed to w, it
 // returns an error that matches os.ErrDeadlineExceeded and writes nothing. The writers
 // it accepted fail with the same error, and as their packets are lost, the payload closes.
+// If ctx is done before the body is handed to w, the poll has lost its peer: the payload
+// fails and closes, and FlushOutContext and the writers it accepted return the failure.
 // If write error while FlushOut, it returns write error and closes the payload.
-func (p *Payload) FlushOut(w io.Writer) error {
+func (p *Payload) FlushOutContext(ctx context.Context, w io.Writer) error {
 	select {
 	case <-p.close:
 		return p.load()
@@ -164,7 +172,7 @@ func (p *Payload) FlushOut(w io.Writer) error {
 	}
 
 	if !atomic.CompareAndSwapInt32(&p.flushing, 0, 1) {
-		return newOpError("write", errOverlap)
+		return newOpError("write", ErrOverlap)
 	}
 	waits := true
 	admitNext := func() { // idempotent: a second store would clear the guard of the next FlushOut
@@ -187,12 +195,15 @@ func (p *Payload) FlushOut(w io.Writer) error {
 		p.queue.mu.Lock()
 		if f.gone == nil {
 			f.gone = errDetached
+			if p.Closed() {
+				f.gone = p.load() // why the payload ended, as its other writers report
+			}
 		}
 		p.queue.mu.Unlock()
 	}()
 
 	for {
-		paused, err := p.collect(f)
+		paused, err := p.collect(ctx, f)
 		if err != nil {
 			return err
 		}
@@ -224,15 +235,18 @@ func (p *Payload) FlushOut(w io.Writer) error {
 
 // collect waits until packets are queued and every ticket it handed out came back.
 // It reports paused when the payload paused before any packet arrived.
-func (p *Payload) collect(f *flush) (paused bool, err error) {
+func (p *Payload) collect(ctx context.Context, f *flush) (paused bool, err error) {
 	for {
+		if ctx.Err() != nil {
+			return false, p.expire(f, errPollCancelled)
+		}
 		p.queue.mu.Lock()
 		queued, open := len(p.queue.items), f.open
 		p.queue.mu.Unlock()
 
 		after, ok := p.writeTimeout()
 		if !ok {
-			return false, p.expire(f)
+			return false, p.expire(f, errTimeout)
 		}
 
 		switch {
@@ -240,6 +254,7 @@ func (p *Payload) collect(f *flush) (paused bool, err error) {
 			select {
 			case <-p.close:
 				return false, p.load()
+			case <-ctx.Done():
 			case <-after:
 			case <-f.wake:
 			}
@@ -248,6 +263,7 @@ func (p *Payload) collect(f *flush) (paused bool, err error) {
 			select {
 			case <-p.close:
 				return false, p.load()
+			case <-ctx.Done():
 			case <-after:
 			case <-p.pauser.PausingTrigger():
 				return true, nil
@@ -266,18 +282,18 @@ func (p *Payload) collect(f *flush) (paused bool, err error) {
 	}
 }
 
-// expire ends the FlushOut of f, whose write deadline has passed, and returns the
-// deadline error. The queued packets and those of the writers that still hold a ticket
-// fail with it: no other FlushOut may come to take them. The loss of a packet closes
-// the payload, as a failed write of a body does.
-func (p *Payload) expire(f *flush) error {
-	err := p.Store("write", errTimeout)
+// expire ends the FlushOut of f with cause, a passed write deadline or a cancelled poll,
+// and returns the failure of the payload. The queued packets and those of the writers that
+// still hold a ticket fail with it: no other FlushOut may come to take them. The loss of a
+// packet closes the payload, as a failed write of a body does, and so does a cancelled poll.
+func (p *Payload) expire(f *flush, cause error) error {
+	err := p.Store("write", cause)
 
 	p.queue.mu.Lock()
 	f.gone = err
 	items := p.queue.items
 	p.queue.items = nil
-	lost := len(items) > 0 || f.open > 0
+	lost := cause == errPollCancelled || len(items) > 0 || f.open > 0
 	p.queue.mu.Unlock()
 
 	for _, item := range items {
