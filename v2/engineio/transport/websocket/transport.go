@@ -111,6 +111,7 @@ func (t *Transport) Dial(u *url.URL, requestHeader http.Header) (transport.Conn,
 	query.Set("t", utils.Timestamp())
 
 	u.RawQuery = query.Encode()
+	u.Fragment, u.RawFragment = "", "" // not part of a request; the dialer would send it
 
 	header := requestHeader.Clone()
 	remote := make(http.Header)

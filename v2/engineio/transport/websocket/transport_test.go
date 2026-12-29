@@ -435,6 +435,27 @@ func TestDialHeadersAndHost(t *testing.T) {
 	assert.Equal(t, http.Header{"Host": {"virtual.example"}, "X-Custom": {"1"}}, header, "the caller's header is not modified")
 }
 
+// TestDialFragment: the fragment of the URL is not sent, as over polling: with it in the
+// request target the server answers 400.
+func TestDialFragment(t *testing.T) {
+	queries := make(chan url.Values, 1)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries <- r.URL.Query()
+		if c, err := (&Transport{}).Accept(w, r); err == nil {
+			_ = c.Close()
+		}
+	}))
+	defer s.Close()
+	u := wsURL(t, s)
+	u.RawQuery, u.Fragment = "EIO=4", "top"
+	c, err := (&Transport{}).Dial(u, nil)
+	require.NoError(t, err)
+	require.NoError(t, c.Close())
+	q := <-queries
+	require.Equal(t, "websocket", q.Get("transport"))
+	require.NotContains(t, q.Get("t")+q.Get("EIO"), "#")
+}
+
 func TestNetDial(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if c, err := (&Transport{}).Accept(w, r); err == nil {
