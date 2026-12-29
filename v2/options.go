@@ -21,7 +21,7 @@ type Options struct {
 	Hooks                 *Hooks
 	Adapter               AdapterFactory
 	AckTimeout            time.Duration // default 30 s; an earlier caller deadline wins.
-	OutboundQueueGroups   int           // default 64 complete message groups, across all namespaces of a session.
+	OutboundQueueGroups   int           // default 1024 complete message groups, across all namespaces of a session.
 	OutboundQueueBytes    int           // default 8 MiB including attachments, across a session.
 	HandlerQueueEvents    int           // default 64 events per namespace socket.
 	HandlerQueueBytes     int           // default 8 MiB per namespace socket including attachments.
@@ -47,7 +47,7 @@ func (o Options) Normalize() (Options, error) {
 		value    *int
 		fallback int
 	}{
-		{"OutboundQueueGroups", &o.OutboundQueueGroups, 64},
+		{"OutboundQueueGroups", &o.OutboundQueueGroups, 1024},
 		{"OutboundQueueBytes", &o.OutboundQueueBytes, 8 << 20},
 		{"HandlerQueueEvents", &o.HandlerQueueEvents, 64},
 		{"HandlerQueueBytes", &o.HandlerQueueBytes, 8 << 20},
