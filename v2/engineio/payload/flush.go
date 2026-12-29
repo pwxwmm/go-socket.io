@@ -180,7 +180,7 @@ func (p *Payload) WriteBatch(take func() []Packet) (n int, err error) {
 	if err != nil {
 		return 0, err
 	}
-	packets, unfit := p.encodable(take())
+	packets, unfit := p.encodable(p.call(f, take))
 	items := make([]*queued, len(packets))
 	for i, pkt := range packets {
 		items[i] = &queued{pkt: pkt, done: make(chan error, 1)}
@@ -202,6 +202,20 @@ func (p *Payload) WriteBatch(take func() []Packet) (n int, err error) {
 		}
 	}
 	return len(items), unfit
+}
+
+// call returns what take returns. When take panics instead, it returns the ticket f, for which
+// the FlushOut would wait forever.
+func (p *Payload) call(f *flush, take func() []Packet) []Packet {
+	returned := false
+	defer func() {
+		if !returned {
+			_ = p.enqueue(f)
+		}
+	}()
+	packets := take()
+	returned = true
+	return packets
 }
 
 // encodable returns the packets before the first one that no body can carry, and the error of

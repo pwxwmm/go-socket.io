@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -235,6 +236,33 @@ func TestWriteBatchFailurePartial(t *testing.T) {
 				require.Equal(t, 2, got.n)
 				require.ErrorIs(t, got.err, want)
 				require.True(t, p.Closed())
+			})
+		})
+	}
+}
+
+// TestWriteBatchTakePanics: a take that panics or ends its goroutine gives the poll back, which
+// goes on to serve other writers.
+func TestWriteBatchTakePanics(t *testing.T) {
+	for name, end := range map[string]func(){"panic": func() { panic("boom") }, "goexit": runtime.Goexit} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := New(0, 0)
+				defer func() { _ = p.Close() }()
+				var body bytes.Buffer
+				flushed := make(chan error, 1)
+				go func() { flushed <- p.FlushOut(&body) }()
+				recovered := make(chan any, 1)
+				go func() {
+					defer func() { recovered <- recover() }()
+					_, _ = p.WriteBatch(func() []Packet { end(); return nil })
+				}()
+				<-recovered
+				written := writeAsync(p, frame.String, "a")
+				synctest.Wait()
+				require.Equal(t, "4a", body.String())
+				require.NoError(t, <-written)
+				require.NoError(t, <-flushed)
 			})
 		})
 	}
