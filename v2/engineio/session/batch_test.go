@@ -50,7 +50,7 @@ func TestSessionWriteBatchUpgrade(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			next := newPeerConn()
 			var s *Session
-			old := &batchPeer{newPeerConn(), false, 1, err, func() { s.switchTransport("websocket", next) }}
+			old := &batchPeer{newPeerConn(), false, 1, err, func() { switchTo(s, next) }}
 			s = newTestSession(t, old, "polling")
 			takes := 0
 			take := func() []payload.Packet { takes++; return batch }
@@ -82,7 +82,7 @@ func TestSessionWriteBatchUpgrade(t *testing.T) {
 		next := newPeerConn()
 		next.failWrites.Store(true)
 		var s *Session
-		old := &batchPeer{newPeerConn(), false, 1, io.EOF, func() { s.switchTransport("websocket", next) }}
+		old := &batchPeer{newPeerConn(), false, 1, io.EOF, func() { switchTo(s, next) }}
 		s = newTestSession(t, old, "polling")
 		n, err := s.WriteBatch(func() []payload.Packet { return batch })
 		require.Equal(t, 1, n)
@@ -99,7 +99,7 @@ func TestSessionWriteBatchBeforeSwitch(t *testing.T) {
 	calls := 0
 	old := &batchPeer{newPeerConn(), false, 0, pausedError{errors.New("paused")}, func() {
 		if calls++; calls == 3 { // the first two calls end before the switch
-			s.switchTransport("websocket", next)
+			switchTo(s, next)
 		}
 	}}
 	s = newTestSession(t, old, "polling")
@@ -127,7 +127,7 @@ func TestSessionWriteBatchType(t *testing.T) {
 				conn := &payloadPeer{newPeerConn(), p, func(packets []payload.Packet) {
 					written = packets
 					if upgraded {
-						s.switchTransport("websocket", next)
+						switchTo(s, next)
 						_ = p.Close()
 					}
 				}}

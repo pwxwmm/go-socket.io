@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"sync"
@@ -20,12 +21,14 @@ import (
 type hookHandler struct {
 	mu       *sync.Mutex
 	msgs     *[]string
+	before   func(msg string) // before the handler keeps the record
 	onRecord func(msg string)
 	onWith   func()
 }
 
 func (h *hookHandler) Enabled(context.Context, slog.Level) bool { return true }
 func (h *hookHandler) Handle(_ context.Context, r slog.Record) error {
+	h.before(r.Message)
 	h.mu.Lock()
 	*h.msgs = append(*h.msgs, r.Message)
 	h.mu.Unlock()
@@ -42,7 +45,10 @@ func (h *hookHandler) records() []string {
 }
 
 func newHookHandler() *hookHandler {
-	return &hookHandler{mu: new(sync.Mutex), msgs: new([]string), onRecord: func(string) {}, onWith: func() {}}
+	return &hookHandler{
+		mu: new(sync.Mutex), msgs: new([]string),
+		before: func(string) {}, onRecord: func(string) {}, onWith: func() {},
+	}
 }
 
 // returns fails the test when f does not return in time.
@@ -58,8 +64,8 @@ func returns(t *testing.T, what string, f func()) {
 }
 
 // TestInstanceLoggerOpenRecord closes a session while its open record is written, from the
-// handler itself and from another goroutine that the handler waits for. Neither blocks, and
-// the close record follows the open record.
+// handler itself and from another goroutine that the handler waits for, before and after the
+// handler has kept the record. Neither blocks, and the close record follows the open record.
 func TestInstanceLoggerOpenRecord(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -72,34 +78,72 @@ func TestInstanceLoggerOpenRecord(t *testing.T) {
 			<-done
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var s *Session
-			h := newHookHandler()
-			h.onRecord = func(msg string) {
-				if msg == "engineio: session open" {
-					tc.close(s)
+		for _, before := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, before %v", tc.name, before), func(t *testing.T) {
+				var s *Session
+				h := newHookHandler()
+				hook := func(msg string) {
+					if msg == "engineio: session open" {
+						tc.close(s)
+					}
 				}
-			}
-			s, err := New(newPeerConn(), "sid1", "websocket", transport.ConnParameters{PingInterval: time.Hour, PingTimeout: time.Hour}, slog.New(h))
-			require.NoError(t, err)
-			returns(t, "InitSession", func() { _ = s.InitSession() })
-			require.Equal(t, []string{"engineio: session open", "engineio: session close"}, h.records())
-			require.Equal(t, "forced close", s.CloseReason())
-			require.False(t, s.pingTimer.Stop(), "the heartbeat still runs")
-		})
+				if before {
+					h.before = hook
+				} else {
+					h.onRecord = hook
+				}
+				s, err := New(newPeerConn(), "sid1", "websocket", transport.ConnParameters{PingInterval: time.Hour, PingTimeout: time.Hour}, slog.New(h))
+				require.NoError(t, err)
+				returns(t, "InitSession", func() { _ = s.InitSession() })
+				require.Equal(t, []string{"engineio: session open", "engineio: session close"}, h.records())
+				require.Equal(t, "forced close", s.CloseReason())
+				require.False(t, s.pingTimer.Stop(), "the heartbeat still runs")
+			})
+		}
 	}
 }
 
-// TestInstanceLoggerSwitch: the handler that derives the logger of the new transport can call
-// the session: it runs without its lock.
-func TestInstanceLoggerSwitch(t *testing.T) {
-	h := newHookHandler()
-	s, err := New(newPeerConn(), "sid1", "polling", transport.ConnParameters{PingInterval: time.Hour, PingTimeout: time.Hour}, slog.New(h))
-	require.NoError(t, err)
-	defer func() { _ = s.Close() }()
-	h.onWith = func() { _ = s.Transport() }
-	returns(t, "switchTransport", func() { _ = s.switchTransport("websocket", newPeerConn()) })
-	require.Equal(t, "websocket", s.Transport())
+// switchTo switches s to conn on the websocket transport, as an upgrade does.
+func switchTo(s *Session, conn transport.Conn) bool {
+	return s.switchTransport("websocket", conn, s.baseLog.With("transport", "websocket"))
+}
+
+// TestInstanceLoggerUpgrade: the handler that derives the logger of the new transport can call
+// the session, and the old connection still serves the session then. When the handler blocks
+// longer than the window of the upgrade, the session stays on that connection.
+func TestInstanceLoggerUpgrade(t *testing.T) {
+	for _, blocks := range []bool{false, true} {
+		t.Run(map[bool]string{false: "returns", true: "blocks"}[blocks], func(t *testing.T) {
+			h := newHookHandler()
+			old := pausablePeer{newPeerConn()}
+			s, err := New(old, "sid1", "polling", transport.ConnParameters{PingInterval: time.Hour, PingTimeout: time.Hour}, slog.New(h))
+			require.NoError(t, err)
+			defer func() { _ = s.Close() }()
+			next, paused := newPeerConn(), make(chan int, 1)
+			h.onWith = func() {
+				_ = s.Transport()
+				old.mu.Lock()
+				paused <- old.paused
+				old.mu.Unlock()
+				if blocks {
+					<-next.done // the window expires
+				}
+			}
+			require.True(t, s.reserveUpgrade(map[bool]time.Duration{false: time.Minute, true: 500 * time.Millisecond}[blocks]))
+			returns(t, "the upgrade", func() {
+				done := make(chan struct{})
+				go func() { defer close(done); s.upgrading("websocket", next) }()
+				probe(t, next)
+				next.send(t, packet.UPGRADE)
+				<-done
+			})
+			require.Zero(t, <-paused, "the old connection is paused while the handler runs")
+			require.Equal(t, map[bool]string{false: "websocket", true: "polling"}[blocks], s.Transport())
+			if blocks {
+				require.Zero(t, old.paused)
+			}
+		})
+	}
 }
 
 // quietConn is a connection that accepts every packet and allocates nothing.

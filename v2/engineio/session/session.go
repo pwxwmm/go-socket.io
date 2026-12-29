@@ -792,6 +792,10 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 		return
 	}
 
+	// A handler of the application derives the logger. If it blocks, the window expires
+	// and the session stays on the old connection, which must therefore still run.
+	log := s.baseLog.With("transport", t)
+
 	// Successful upgrade, unless the window has expired: Stop fails once expire has
 	// fired. As the Node server does, pause the old connection only now: a poll still
 	// waiting is answered with NOOP and the payload stops before the session moves to
@@ -803,7 +807,7 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 	if u, ok := old.(upgrader); ok && u.Closed() {
 		return // its reader delivers what it has received and ends the session
 	}
-	if !s.switchTransport(t, conn) {
+	if !s.switchTransport(t, conn, log) {
 		return
 	}
 
@@ -853,11 +857,11 @@ func (s *Session) logger() *slog.Logger {
 	return s.log.Load()
 }
 
-// switchTransport makes conn, on transport t, the session's connection and
-// updates the logger's transport attribute. If the session has been closed,
-// conn is closed instead and switchTransport reports false.
-func (s *Session) switchTransport(t string, conn transport.Conn) bool {
-	log := s.baseLog.With("transport", t) // calls the handler: not under the lock
+// switchTransport makes conn, on transport t, the session's connection and log,
+// baseLog with t, its logger. The caller derives log before it pauses the old
+// connection: that calls the handler. If the session has been closed, conn is
+// closed instead and switchTransport reports false.
+func (s *Session) switchTransport(t string, conn transport.Conn, log *slog.Logger) bool {
 	s.upgradeLocker.Lock()
 	if s.closed {
 		s.upgradeLocker.Unlock()

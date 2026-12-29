@@ -117,7 +117,7 @@ func TestSwitchTransportAfterCloseRecord(t *testing.T) {
 	require.NoError(t, s.Close())
 
 	closeErr := errors.New("close failed")
-	require.False(t, s.switchTransport("websocket", failingConn{closeErr: closeErr}))
+	require.False(t, switchTo(s, failingConn{closeErr: closeErr}))
 	h.mu.Lock()
 	last := h.recs[len(h.recs)-1]
 	h.mu.Unlock()
@@ -181,7 +181,7 @@ func TestSessionLogAttributes(t *testing.T) {
 	require.Equal(t, "sid7", h.last()["sid"])
 	require.Equal(t, "polling", h.last()["transport"])
 
-	s.switchTransport("websocket", failingConn{})
+	switchTo(s, failingConn{})
 	s.logger().Error("after upgrade")
 	require.Equal(t, "sid7", h.last()["sid"])
 	require.Equal(t, "websocket", h.last()["transport"])
