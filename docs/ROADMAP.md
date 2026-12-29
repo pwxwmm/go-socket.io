@@ -105,30 +105,30 @@ package fails when a library goroutine remains after cleanup, as
 
 | Stage | After | Content | Owned files | POC source | Budget |
 | --- | --- | --- | --- | --- | --- |
-| S0E | A | `engineio.Lifecycle` (2.0): session context, close reasons, the handshake request; the default websocket transport reads with a 4 KiB buffer, and a zero `ReadBufferSize` of an application's own transport stays unbuffered | `engineio/conn.go`, `engineio/server.go`, `engineio/options.go`, new `engineio/session/lifecycle.go`, `engineio/session/session.go`, a benchmark in `engineio/` | the context, `CloseReason` and `CloseWithReason` of `engineio/session/observer.go`; from `observe.go` only the `SetLifetime` call | 130/350 |
+| S0E | A | `engineio.Lifecycle` (2.0): session context, close reasons, the handshake request, whose type is declared in `engineio/session` with an alias in `engineio`; the websocket transport of the list that `engineio.Options` builds for an empty `Transports` reads with a 4 KiB buffer (2.1), while `websocket.Default` and a zero `ReadBufferSize` of an application's own transport stay unbuffered | `engineio/conn.go`, `engineio/server.go`, `engineio/options.go`, new `engineio/session/lifecycle.go`, `engineio/session/session.go`, a benchmark in `engineio/` | the context, `CloseReason` and `CloseWithReason` of `engineio/session/observer.go`; from `observe.go` only the `SetLifetime` call | 130/350 |
 | S0N | none | `NewServer`, `Server.Namespace` with *Names*, *Creation* and *Shutdown* of 2.2; the nil or zero `Server` (2.0); adapter ownership; the 1024 default; the godoc of nil `Adapter` and the lock rule of `Adapter` and `LocalSockets` (2.2) | `server.go`, `namespace.go`, `options.go`, `adapter.go`, `adapter_memory_test.go`, new `readiness_test.go`, `skeleton_test.go` | `server.go`: `creation`, `Namespace`, `create`, `begin`, `finish`, `wait` | 316/688 |
-| S1a | S0E, S0N | sessions: accept loop, reader and writer, outbound queue with its budgets and the limit of one polling response, inbound limits, `ServeHTTP`; CONNECT of a registered namespace without callbacks, refusal of an unknown one, a CONNECT for a connected namespace, a packet without a socket; `Context`, `Connected`, `SendPacket`, `Disconnect`, the one function that ends a socket; basic `Shutdown`/`Close` with the drop of a CONNECT that arrives later; root goroutine check; the status text of `v2/README.md` and the comments of `errors.go`. It keeps the handshake request and the creation time for S3 | `server.go`, `namespace.go`, `socket.go`, `errors.go`, new `session.go`, `outbound.go` | `session.go`, `outbound.go`, the matching parts of `server.go` (with `lookup`), `socket.go`, `namespace.go`; from `runtime_test.go` and `polling_test.go` the peers and the disconnect, overflow and polling tests | 750/1100 |
-| SC | S1a | the CONNECT task (2.3 *CONNECT tasks*, *Choices of the runtime*): `Use`, `Auth`, `OnConnect`, `OnDisconnect` on the worker, slots, waiting, replacement, reservation, `ConnectTimeout`, `Disconnect` in a task, packets held behind the CONNECT ack, ends without an answer. It keeps the auth payload for S3 | new `connect.go`, `dispatch.go` (the worker); `session.go`, `outbound.go`, `namespace.go`, `socket.go`, `server.go`, `options.go` (godoc) | `socket.go`: `connect`, `enter`, `open`; `session.go`: `connect`, `release`; `namespace.go`: `admit`, `Use`, `Auth`, the callbacks; `TestConnect` | 500/1200 |
+| S1a | S0E, S0N | sessions: accept loop, reader and writer, outbound queue with its budgets and the limit of one polling response, inbound limits, `ServeHTTP`; CONNECT of a registered namespace without callbacks, refusal of an unknown one, the free and connected rows of 2.3 *Packets by state*; `Context`, `Connected`, `SendPacket`, `Disconnect`, the one function that ends a socket; basic `Shutdown`/`Close` with the drop of a CONNECT that arrives later; root goroutine check; the status text of `v2/README.md` and the comments of `errors.go`. It keeps the handshake request and the creation time for S3 | `server.go`, `namespace.go`, `socket.go`, `errors.go`, new `session.go`, `outbound.go` | `session.go`, `outbound.go`, the matching parts of `server.go` (with `lookup`), `socket.go`, `namespace.go`; from `runtime_test.go` and `polling_test.go` the peers and the disconnect, overflow and polling tests | 750/1100 |
+| SC | S1a | the CONNECT task (2.3 *CONNECT tasks*, *Choices of the runtime*): `Use`, `Auth`, `OnConnect`, `OnDisconnect` on the worker and in the task, slots, waiting and its bound, the pending row of *Packets by state*, reservation, `ConnectTimeout`, `Disconnect` in a task, packets held behind the CONNECT ack, ends without an answer. It keeps the auth payload for S3 | new `connect.go`, `dispatch.go` (the worker); `session.go`, `outbound.go`, `namespace.go`, `socket.go`, `server.go`, `options.go` (godoc) | `socket.go`: `connect`, `enter`, `open`; `session.go`: `connect`, `release`; `namespace.go`: `admit`, `Use`, `Auth`, the callbacks; `TestConnect` | 560/1400 |
 | SN | SC | Node harness: `socket.io-client` 4 against a Go server, in the `conformance-v2` job; each later stage adds a file of cases | `internal/conformance/`, `Makefile`, `.github/workflows/ci.yaml`, `.github/changes/` | none | 0/600 |
-| S1b | SC; merges after SN | descriptors and codecs, handler queue that grows on demand, `OnRaw`, acks, `EmitWithAck`, `Join`, `Leave` and the one function for room changes, broadcast encoded once, `LocalSockets`, held broadcasts and acks | new `codec.go`, `local.go` (`LocalSockets`, broadcast); `dispatch.go`, `event.go`, `socket.go`, `session.go`, `namespace.go`, `connect.go`, `adapter.go`, `options.go` (godoc), new `bench_test.go` | `codec.go`, `dispatch.go`, `event.go`, the matching parts of `socket.go` and `namespace.go` | 700/1200 |
+| S1b | SC; merges after SN | descriptors and codecs, handler queue that grows on demand, the bound on ended sockets whose worker still runs, `OnRaw`, acks, `EmitWithAck`, `Join`, `Leave` and the one function for room changes, broadcast encoded once, `LocalSockets`, held broadcasts and acks | new `codec.go`, `local.go` (`LocalSockets`, broadcast); `dispatch.go`, `event.go`, `socket.go`, `session.go`, `namespace.go`, `connect.go`, `adapter.go`, `options.go` (godoc), new `bench_test.go` | `codec.go`, `dispatch.go`, `event.go`, the matching parts of `socket.go` and `namespace.go` | 720/1260 |
 | S2 | S1b | `OnError` with its table except the row on `Data` of a socket, the log levels, `PlainAck`, `AckError`, `ConnectError` with `data` | `dispatch.go`, `codec.go`, `event.go`, `connect.go`, `errors.go`, `namespace.go` | none | 350/1000 |
-| S3 | S1b | `Handshake`, `RemoteHeader`, `RemoteAddr`, `LocalAddr`, `URL`, `SetData`, `Data` with its row of the `OnError` table, `Rooms`, `LeaveAll`, `Socket.To`, `RoomLen`, `Sockets`, full `Snapshot` | new `handshake.go`, `data.go`, `rooms.go`; `local.go`, `adapter.go` (godoc) | `Snapshot` only as a placeholder to replace | 400/900 |
-| S4 | S1b | `Socket.Close` and the drain (2.0), final `Shutdown`/`Close`, `Server.Count`, R3, R7 and R9 of `TestNamespaceReadiness` | `session.go`, `outbound.go`, `server.go`, `socket.go`, `readiness_test.go` | none | 250/900 |
+| S3 | S1b | `Handshake`, `RemoteHeader`, `RemoteAddr`, `LocalAddr`, `URL`, `SetData`, `Data` with its row of the `OnError` table, `Rooms`, `LeaveAll`, `Socket.To`, `RoomLen`, `Sockets`, full `Snapshot` | new `handshake.go`, `data.go`, `rooms.go`; `local.go`, `adapter.go` (godoc) | `Snapshot` only as a placeholder to replace | 400/960 |
+| S4 | S1b | `Socket.Close` and the drain (2.0), final `Shutdown`/`Close`, `Server.Count`, R3, R7 and R9 of `TestNamespaceReadiness` | `session.go`, `outbound.go`, `server.go`, `socket.go`, `readiness_test.go` | none | 250/940 |
 | S5 | S2, S3, S4, SN | official `socket.io-protocol` v5 suite; the Node script of 2.5, reconnection after a `Shutdown` restart included; the Go/Node handshake comparison; `BenchmarkEventDispatch/no-hooks` and the baseline | `internal/conformance/`, `bench_test.go`, `.github/workflows/ci.yaml` | `BenchmarkPollingDrain` | 0/700 |
 
 SN and S5 are the server part of 2.5T.
 
 | Stage | Command of the DoD | Accepted when |
 | --- | --- | --- |
-| S0E | `go test -race -run '^(TestLifetimeContext\|TestCloseReason\|TestHandshakeRequest)$' ./engineio/...` and `go test -run '^$' -bench '^BenchmarkWebsocketRead$' -benchmem -count 10 ./engineio/` | the context carries a value of the request, has no deadline and outlives the request on both transports and across an upgrade; the first close cause wins; the handshake request is that of the first request after an upgrade that completed before `Accept`, a header and a query key of the first request only included; the accepted connection satisfies `engineio.Lifecycle` at compile time; the benchmark compares the default with a zero `ReadBufferSize` in time per message and bytes per idle session |
+| S0E | `go test -race -run '^(TestLifetimeContext\|TestCloseReason\|TestHandshakeRequest)$' ./engineio/...` and `go test -run '^$' -bench '^BenchmarkWebsocketRead$' -benchmem -count 10 ./engineio/` | the context carries a value of the request, has no deadline and outlives the request on both transports and across an upgrade; the first close cause wins; the handshake request is that of the first request after an upgrade that completed before `Accept`, a header and a query key of the first request only included; the accepted connection satisfies `engineio.Lifecycle` at compile time; `websocket.Default` still has a zero `ReadBufferSize` after a server was built from empty `Transports`; the benchmark compares the default list with a zero `ReadBufferSize` in time per message and bytes per idle session |
 | S0N | `go test -race -run '^(TestNamespaceReadiness\|TestBoundedDefaults\|TestMemoryAdapterLockOrder)$' .` | R1, R2, R4, R5, R6 and R8 pass complete; `""`, `/`, `a` and `/a` name two namespaces; a nil and a zero `Server` answer as 2.0 says; the zero `OutboundQueueGroups` is 1024; a caller whose `ctx` ended together with the shutdown gets an error matching both; the memory adapter holds no lock during a `LocalSockets` call, and its methods return after `Close` without a panic |
-| S1a | `go test -race -run '^(TestSession\|TestSessionContext\|TestDisconnect\|TestPacketWithoutSocket\|TestOutboundLimits\|TestPollingBatch\|TestInboundLimits\|TestStalledPeer\|TestServerEnd)$' .` | on both transports: a CONNECT answered by a namespace with no callbacks; a first packet that is no CONNECT closes the session, a later packet without a socket does not; a second CONNECT for a connected namespace closes the session; an overflow is reported once by 16 concurrent senders; `Disconnect` on a full queue delivers every accepted message and then the DISCONNECT; a CONNECT sent on reading a DISCONNECT is accepted, and with a pause injected into `Disconnect` no packet of the next socket precedes the DISCONNECT; a default Go polling client reads a queue of 1.2 MiB, and a single larger group goes alone; each inbound limit ends the session with `parse error`; the heap of a session whose peer stopped reading stays within its budgets; a CONNECT that arrives after `Shutdown` began gets no answer; each reason of the table that this stage produces is asserted |
-| SC | `go test -race -run '^(TestConnect\|TestConnectTask\|TestConnectQueue\|TestConnectReplaced\|TestConnectBudget\|TestConnectNoAnswer\|TestDisconnectInConnect\|TestHeldPackets\|TestOnDisconnect\|TestHeartbeatWhileBlocked)$' .` | on both transports: middleware and `OnConnect` accept and reject; packets sent with `SendPacket` during `OnConnect` arrive after the CONNECT ack in order, or not at all after a rejection; groups or bytes filled in `OnConnect` do not close the session; the held bytes of four tasks stay within one `OutboundQueueBytes`; a failed reservation runs no middleware and closes the session; a rejection of 10 KiB of `<` or of 3-byte runes is cut to valid UTF-8 within the reservation; of 70 CONNECTs with 4 blocked, 64 wait and run in order, 2 are refused, and too much waiting `auth` is refused; four blocked middlewares hold their slots after the deadline while heartbeat goes on; a second CONNECT replaces a waiting and a running one, and only the newest `auth` connects; each case of `Disconnect` in a task gives the packets of its row; a task ended by `Shutdown` or a lost session sends nothing, and `Shutdown` waits for its callbacks; a CONNECT sent on reading a CONNECT_ERROR is accepted; a late `OnDisconnect` is not called |
-| SN | `make conformance` | on polling, on websocket and with the upgrade, each case asserts the event sequence and the reason on both sides: connect, auth, a rejection after which the client makes no further attempt, 8 namespaces on one manager with a 30 ms middleware all connect, `disconnect()` and `connect()` in a row during a pending CONNECT end connected, `Disconnect` in `OnConnect` gives `connect` then `io server disconnect`, `Disconnect` in a middleware gives `connect_error`, `disconnect()` gives `client namespace disconnect`, an outbound overflow gives `transport close` and a reconnection; `conformance-v2` selects on a change of the root package and is part of `ci-ok` |
-| S1b | `go test -race -run '^(TestEventsAndAcks\|TestEmitWithAck\|TestAckLimits\|TestOrdering\|TestHandlerQueue\|TestHandlerContext\|TestRoomsAndBroadcast\|TestJoinInMiddleware\|TestHeldBroadcasts)$' .`, `make conformance` and `go test -run '^$' -bench '^(BenchmarkBroadcast\|BenchmarkIdleSocket)$' -benchmem -count 10 .` | the four rows of the descriptor table pass in both Go/Node directions, binary acks included; timeout of A, new request B and late ack A leave B pending; IDs continue across namespace reconnects and `ErrAckIDExhausted` is reached from a preset counter; heartbeat goes on while a handler blocks; events queued behind a blocked handler never start after `Disconnect` returned; a full handler queue closes the session with its reason, every namespace of it, and the Node client reconnects; a room joined in a middleware is applied after it passed and forgotten on a rejection; a broadcast and a `Deliver` to a room joined in `OnConnect` arrive after the CONNECT ack or, after a rejection, not at all, and a pending `RequestAck` then ends with `ErrSocketClosed`; a concurrent `Join` and broadcast do not deadlock; `Args2`, `struct{}`, nested and top-level `Binary` round-trip; a payload mutated after `Emit` does not change the message; the allocations for encoding a broadcast do not grow with the recipients; an idle socket allocates no handler queue |
+| S1a | `go test -race -run '^(TestSession\|TestSessionContext\|TestDisconnect\|TestPacketWithoutSocket\|TestOutboundLimits\|TestPollingBatch\|TestInboundLimits\|TestStalledPeer\|TestServerEnd)$' .` | on both transports: a CONNECT answered by a namespace with no callbacks; a first packet that is no CONNECT closes the session; later, an EVENT or ACK for a free namespace is dropped and a DISCONNECT for one closes the session; a second CONNECT for a connected namespace closes the session; an overflow is reported once by 16 concurrent senders; `Disconnect` on a full queue delivers every accepted message and then the DISCONNECT; a CONNECT sent on reading a DISCONNECT is accepted, and with a pause injected into `Disconnect` no packet of the next socket precedes the DISCONNECT; a default Go polling client reads a queue of 1.2 MiB, and a single larger group goes alone; each inbound limit ends the session with `parse error`; the heap of a session whose peer stopped reading stays within its budgets; a CONNECT that arrives after `Shutdown` began gets no answer; each reason of the table that this stage produces is asserted |
+| SC | `go test -race -run '^(TestConnect\|TestConnectTask\|TestConnectQueue\|TestConnectReplaced\|TestConnectBudget\|TestConnectNoAnswer\|TestConnectPending\|TestConnectWaitTimeout\|TestDisconnectInConnect\|TestHeldPackets\|TestOnDisconnect\|TestHeartbeatWhileBlocked)$' .` | on both transports: middleware and `OnConnect` accept and reject; packets sent with `SendPacket` during `OnConnect` arrive after the CONNECT ack in order, or not at all after a rejection; groups or bytes filled in `OnConnect` do not close the session; the held bytes of four tasks stay within one `OutboundQueueBytes`; a failed reservation runs no middleware and closes the session; a rejection of 10 KiB of `<` or of 3-byte runes is cut to valid UTF-8 within the reservation; of 70 CONNECTs with 4 blocked, 64 wait and run in order, 2 are refused, and too much waiting `auth` is refused; four blocked middlewares hold their slots after the deadline while heartbeat goes on; a second CONNECT replaces a waiting and a running one, and only the newest `auth` connects; a second CONNECT that a bound refuses still ends the first, whose `OnConnect` then opens no socket, and one whose `auth` fits only without that of the task it ends is accepted; a CONNECT after the deadline of a task whose callback still runs is answered while it runs; a DISCONNECT ends a waiting and a running task without an answer, and an EVENT and an ACK for a pending namespace are dropped; a replacement and a waiting CONNECT behind callbacks that never return close the session `ConnectTimeout` after their arrival with `handler queue full`; an `OnConnect` that stores its socket and returns nil after a lost session, after a replacement, after `Shutdown` began and after its deadline is followed by exactly one `OnDisconnect` with the reason of that end, at the deadline after `OnError`, and one that returns an error by none; each case of `Disconnect` in a task gives the packets of its row; a task ended by `Shutdown` or a lost session sends nothing, and `Shutdown` waits for its callbacks; a CONNECT sent on reading a CONNECT_ERROR is accepted; a late `OnDisconnect` is not called |
+| SN | `make conformance` | on polling, on websocket and with the upgrade, each case asserts the event sequence and the reason on both sides: connect, auth, a rejection after which the client makes no further attempt, 8 namespaces on one manager with a 30 ms middleware all connect, `disconnect()` and `connect()` in a row during a pending CONNECT end connected, `Disconnect` in `OnConnect` gives `connect` then `io server disconnect`, `Disconnect` in a middleware gives `connect_error`, `disconnect()` gives `client namespace disconnect`, `manager.socket("/b")` followed by `connect()` ends connected on every namespace of the manager, with a middleware and without one, an outbound overflow gives a reconnection after `transport close` on websocket and after `transport close` or `transport error` on polling; `conformance-v2` selects on a change of the root package and is part of `ci-ok` |
+| S1b | `go test -race -run '^(TestEventsAndAcks\|TestEmitWithAck\|TestAckLimits\|TestOrdering\|TestHandlerQueue\|TestEndedWorkers\|TestHandlerContext\|TestRoomsAndBroadcast\|TestJoinInMiddleware\|TestHeldBroadcasts)$' .`, `make conformance` and `go test -run '^$' -bench '^(BenchmarkBroadcast\|BenchmarkIdleSocket)$' -benchmem -count 10 .` | the four rows of the descriptor table pass in both Go/Node directions, binary acks included; timeout of A, new request B and late ack A leave B pending; IDs continue across namespace reconnects and `ErrAckIDExhausted` is reached from a preset counter; heartbeat goes on while a handler blocks; events queued behind a blocked handler never start after `Disconnect` returned; a full handler queue closes the session with its reason, every namespace of it, and the Node client reconnects; the session of a client that repeats CONNECT, one event and DISCONNECT against handlers that block closes with `handler queue full` when its 65th such socket ends; a room joined in a middleware is applied after it passed and forgotten on a rejection; a broadcast and a `Deliver` to a room joined in `OnConnect` arrive after the CONNECT ack or, after a rejection, not at all, and a pending `RequestAck` then ends with `ErrSocketClosed`; a concurrent `Join` and broadcast do not deadlock; `Args2`, `struct{}`, nested and top-level `Binary` round-trip; a payload mutated after `Emit` does not change the message; the allocations for encoding a broadcast do not grow with the recipients; an idle socket allocates no handler queue |
 | S2 | `go test -race -run '^(TestOnError\|TestPlainAck\|TestAckError\|TestConnectError)$' .` and `make conformance` | every row of the `OnError` table except *`Data` that cannot be encoded* passes with and without an ACK ID, with its record and level; an `OnConnect` that returns its context's error after `Shutdown` does not reach `OnError`, any other error does; the *Plain acknowledgements* and `AckError` cases pass against Node, `emitWithAck()` and `timeout()` with success and failure in both conventions included; Node reads `err.data` of a `ConnectError`, and data that is too large is left out with a record |
-| S3 | `go test -race -run '^(TestHandshake\|TestSnapshot\|TestData\|TestRooms)$' .` | the accessor, `Data` and count sentences of the acceptance of 2.3 pass; the handshake and its snapshot are equal before and after an upgrade; `query` has the last value of a repeated key; `FetchSockets` returns `Data` through the memory adapter |
-| S4 | `go test -race -count=1 -json -run '^TestNamespaceReadiness$' .` and `go test -race -run '^(TestShutdown\|TestServerClose\|TestSocketClose\|TestServerCount)$' .` | R1 to R9 report a pass and no skip; `Socket.Close` drains 100 queued messages to a slow poller and discards them after the ping timeout; during that drain a new CONNECT, a running and a waiting task get no answer, an emit returns `ErrSocketClosed` and the session still closes; `Close` in a CONNECT task gives the packets of its row; a library close discards; `Shutdown` returns at its deadline while `Adapter.Close` blocks, and `Close` waits for it; after `Server.Close` returned, also with a concurrent `Disconnect`, every socket context is done and the adapter was closed after its last `DelAll`; `Shutdown` waits for `OnDisconnect` and `Close` does not |
+| S3 | `go test -race -run '^(TestHandshake\|TestSnapshot\|TestData\|TestRooms)$' .` | the accessor, `Data` and count sentences of the acceptance of 2.3 pass; the handshake and its snapshot are equal before and after an upgrade; `query` has the last value of a repeated key; `FetchSockets` returns `Data` through the memory adapter; while a `MarshalJSON` blocks inside `RoomLen`, an event of that socket runs and the heartbeat goes on, and a `MarshalJSON` that calls `Rooms` and `Emit` of its socket returns while an event arrives |
+| S4 | `go test -race -count=1 -json -run '^TestNamespaceReadiness$' .` and `go test -race -run '^(TestShutdown\|TestServerClose\|TestSocketClose\|TestServerCount)$' .` | R1 to R9 report a pass and no skip; `Socket.Close` drains 100 queued messages to a slow poller and discards them after the ping timeout; during that drain a new CONNECT, a running and a waiting task get no answer, an `OnConnect` that then returns nil is followed by `OnDisconnect` with `server namespace disconnect`, a DISCONNECT for a free namespace does not cut the drain short, an emit returns `ErrSocketClosed` and the session still closes; `Close` in a CONNECT task gives the packets of its row; a library close discards; `Shutdown` returns at its deadline while `Adapter.Close` blocks, and `Close` waits for it; after `Server.Close` returned, also with a concurrent `Disconnect`, every socket context is done and the adapter was closed after its last `DelAll`; `Shutdown` waits for `OnDisconnect` and `Close` does not |
 | S5 | `make conformance` and `go test -run '^$' -bench '^BenchmarkEventDispatch$' -benchmem -count 10 .` | the pinned suite reports its exact number of passes and no failure or skip (its case without a handshake passes through the ping timeout and does not prove a connect timeout); the Node client reconnects to the restarted server without application code; the handshakes compare as 2.3 says, with the engine.io version pinned; the baseline of `BenchmarkEventDispatch/no-hooks` is in `CHANGELOG.md` with host, versions, command and load |
 
 **2D and 2.4, observability.**
@@ -147,7 +147,7 @@ SN and S5 are the server part of 2.5T.
 | 2D-E | `go test -race -run '^TestInstanceLogger' ./engineio/...` | a rejected handshake, a malformed poll and frame, a failed upgrade and a failed dial reach only the logger of their instance; caller options and transports are unchanged; nil follows a later `slog.SetDefault` |
 | 2D-R | `go test -race -run '^TestInstanceLogger' .` | the logger gate of 2.4 passes, except its OTel wrapper sentence (2.4O-B) and the Go client cases (2.3C) |
 | 2.4E | `go test -race -run '^(TestHandshakeEndsExactlyOnce\|TestSessionGaugeAcrossUpgrade\|TestChainHooksOrder\|TestNilHooks\|TestPreviewDisabledNoAlloc)$' ./engineio/...` | every Engine.IO row of the lifecycle table has one start and one terminal call on success and on each failure; `PacketRead` and `PacketWrite` fire for every packet on both transports, batches included, with `Bytes` as 2.4 defines it for text and binary; `CLAUDE.md` has the ownership row of `docs/OBSERVABILITY.md` and `v2/README.md` its link |
-| 2.4S | `go test -race -run '^(TestHooksCoverEveryHookPoint\|TestObservabilityDocLists\|TestMessageQueuedCountsOnce\|TestAdapterSpanLifecycle\|TestEmitWithAckEndsOnDisconnect\|TestEmitWithAckTimeout\|TestSessionContextPropagates\|TestChainHooksOrder\|TestNilHooks\|TestNoBadKeyAttrs\|TestRefusedHandshakeHooks)$' .` and `go test -run '^$' -bench '^BenchmarkEventDispatch$' -benchmem -count 10 .` | the root part of the 2.4 DoD holds; the benchmark has the sub-benchmarks `logging-hooks-at-error` and `recording-hooks` beside `no-hooks`, whose `benchstat` against the S5 baseline shows 0 added allocs/op and at most 2% more time; `TestNoBadKeyAttrs` covers the Engine.IO records too |
+| 2.4S | `go test -race -run '^(TestHooksCoverEveryHookPoint\|TestObservabilityDocLists\|TestMessageQueuedCountsOnce\|TestAdapterSpanLifecycle\|TestEmitWithAckEndsOnDisconnect\|TestEmitWithAckTimeout\|TestSessionContextPropagates\|TestChainHooksOrder\|TestNilHooks\|TestNoBadKeyAttrs\|TestRefusedHandshakeHooks)$' .` and `go test -run '^$' -bench '^BenchmarkEventDispatch$' -benchmem -count 10 .` | the root part of the 2.4 DoD holds; the benchmark has the sub-benchmarks `logging-hooks-at-error` and `recording-hooks` beside `no-hooks`, whose `benchstat` against the S5 baseline shows 0 added allocs/op and at most 2% more time; `TestNoBadKeyAttrs` covers the Engine.IO records too; `TestHooksCoverEveryHookPoint` shows no `Disconnect` call for a socket whose `OnDisconnect` ran without a queued CONNECT ack; a recording hook and a log handler that call `Rooms` and `Emit` of the socket they report return, since none runs under a lock (2.3 *No application code under a lock*) |
 | 2.4O-A | `make contrib` and `! go mod graph \| grep go.opentelemetry.io` in the root module | `TestSpans`, `TestInstruments`, `TestMetricAttributesBounded`, `TestHandshakeParentsUnderMiddlewareSpan` and `TestSlogHandlerAddsTraceID` pass; the root module graph has no `go.opentelemetry.io` |
 | 2.4O-B | `make contrib examples` and, in `contrib/otel/`, `go test -run '^$' -bench '^BenchmarkEventDispatchOtel$' -benchmem -count 10 .` | the acceptance of 2.4 passes in the browser; `TestInstanceLoggerOTel` composes the handlers of two servers with the OTel wrapper and finds the trace and span IDs; `BenchmarkEventDispatchOtel/noop` is within its bound; `v2/README.md` links the example |
 
@@ -160,15 +160,15 @@ they differ from this table, 5L-A wins.
 | B2 | 5L-A, 2.4S | `SocketCommander` of the memory adapter, `Namespace.Commands`, `LocalCommander`; `Socket.Flush`, `Socket.Abort`, `BroadcastOperator.SendPacket` | `adapter.go`, `adapter_memory_test.go`, `outbound.go`, new root `commands.go` | 300/650 |
 | B3 | 5L-A, 2D-R, 2.4O-A | admin module: `Instrument`, `Start`, authentication, session store, read-only mode, `config`, `server_stats` without `namespaces`; module CI | new `contrib/admin/`, `Makefile`, `.github/` | 600/1000 |
 | B4 | B1, B2, B3 | `namespaces` of `server_stats`; development mode: `all_sockets`, live updates, event arguments with redaction, commands, bounded queues, `Admin.Close` | `contrib/admin/` | 650/1250 |
-| B5 | B4, 2.4O-B | `_examples/admin` with the pinned UI, browser tests, `docs/ADMIN_UI.md`, `contrib/admin/README.md`, the `CLAUDE.md` rows and the README link of item 6, benchmarks | `_examples/admin/`, `contrib/admin/browsertest/`, `docs/`, `Makefile`, `.github/` | 250/700 |
+| B5 | B4, 2.4O-B | `_examples/admin` with the pinned UI, browser tests, `docs/ADMIN_UI.md`, `contrib/admin/README.md`, the `CLAUDE.md` rows and the README link of item 6, benchmarks | `_examples/admin/`, `contrib/admin/browsertest/`, new `contrib/admin/bench_test.go`, `docs/`, `Makefile`, `.github/` | 250/700 |
 
 | Stage | Command of the DoD | Accepted when |
 | --- | --- | --- |
-| B1 | `go test -race -run '^TestObserver' .` | replaying the updates after the watermark over the snapshot gives the final state while sockets connect, join and leave; an unused observer adds no allocation to `BenchmarkEventDispatch` |
+| B1 | `go test -race -run '^TestObserver' .` and `go test -run '^$' -bench '^BenchmarkEventDispatch$' -benchmem -count 10 .` | replaying the updates after the watermark over the snapshot gives the final state while sockets connect, join and leave; with an observer registered, the two `MarshalJSON` cases of S3 pass; `benchstat` of `BenchmarkEventDispatch/no-hooks` against the 2.4S result shows 0 added allocs/op for an unused observer |
 | B2 | `go test -race -run '^(TestMemoryAdapter\|TestCommands)' .` | the local cases of the three commands pass with room union and exclusions; a disconnect with and without transport close reaches `OnDisconnect` once; after `Abort` the client gets no DISCONNECT and reconnects; `Flush` returns when the messages before it are written |
 | B3 | `make contrib` | the 5L-A fixtures of `config`, `session` and `server_stats`, its `namespaces` excepted, match; wrong, missing and expired credentials are refused; read-only refuses commands on the server; two servers keep their records apart |
 | B4 | `make contrib` | the 5L-A fixtures of `server_stats` and of every development event match, binary and dates included; events of the admin namespace are not observed; a stalled admin client is ended, its drops are counted and no application socket waits; no goroutine remains |
-| B5 | `make contrib examples admin-browser` (the last target is added by this stage) | the DoD and the acceptance of 5L pass on polling, websocket and the upgrade; the example, whose page is JavaScript, needs no Go client; benchmarks of disabled, production and development mode are recorded |
+| B5 | `make contrib examples admin-browser` (the last target is added by this stage) and, in `contrib/admin/`, `go test -run '^$' -bench '^BenchmarkAdmin$' -benchmem -count 10 .` | the DoD and the acceptance of 5L pass on polling, websocket and the upgrade; the example, whose page is JavaScript, needs no Go client; `BenchmarkAdmin/disabled`, `/production` and `/development` run the same server workload and their results are recorded |
 
 ## Stage 2. Socket.IO protocol v5 over Engine.IO protocol v4 (tag `v2.0.0`)
 
@@ -238,8 +238,11 @@ Lifecycle contract, implemented in 2.1/2.3 and instrumented in 2.4:
   cancellable context), `CloseReason() string` (the first close cause, `""` while open),
   `CloseWithReason(reason string) error` and `HandshakeRequest() HandshakeRequest`. The last
   returns `type HandshakeRequest struct { URL url.URL; Header http.Header; Host, RemoteAddr
-  string; TLS *tls.ConnectionState }`, a copy of the request that opened the session, taken
-  before the session reaches `Accept`: an upgrade, also one that completes before `Accept`,
+  string; TLS *tls.ConnectionState }`. The type is declared in `engineio/session`, whose
+  `Session` has the method, and `engineio.HandshakeRequest` is an alias of it, because
+  `engineio` imports `engineio/session` and not the reverse. The value is a copy of the
+  request that opened the session, taken before the session reaches `Accept`:
+  an upgrade, also one that completes before `Accept`,
   does not change it, where `Conn.URL` and `RemoteHeader` follow the current transport. The
   caller must not modify what it refers to.
 - One reader per Engine.IO session handles protocol control and ack completion
@@ -282,11 +285,11 @@ Lifecycle contract, implemented in 2.1/2.3 and instrumented in 2.4:
   them. A peer namespace DISCONNECT ends only that socket and keeps the session queue. The
   v1 to v2 mapping is in 2.5.
 - A session *drains* from `Socket.Close`, or from the start of `Shutdown`, until its
-  transport closes. Nothing joins the drain: a CONNECT that arrives is dropped without an
-  answer, the running and waiting CONNECT tasks (2.3 *CONNECT tasks*) end without an answer,
-  and an emit on any socket of the session returns `ErrSocketClosed`. A Node client that sent
-  the CONNECT sees `transport close` and reconnects, which it does not do after a
-  CONNECT_ERROR.
+  transport closes. Nothing joins the drain: every Socket.IO packet that arrives, a CONNECT
+  included, is dropped without an answer and closes nothing, the running and waiting CONNECT
+  tasks (2.3 *CONNECT tasks*) end without an answer, and an emit on any socket of the session
+  returns `ErrSocketClosed`. A Node client that sent the CONNECT sees a lost transport (2.3
+  *Disconnect reasons*) and reconnects, which it does not do after a CONNECT_ERROR.
 
 DoD: compile fixtures pass on Go 1.26; runtime stages add tests for request-context
 independence, handler-initiated ack, ordering, concurrent close/ack/timeout, bounded
@@ -370,7 +373,11 @@ peer against the WebSocket transport when its dependencies are installed.
   connection (HTTP/1.1 only); frames read with `wsutil.Reader` and written with
   `wsutil.Writer` so the `FrameReader`/`FrameWriter` contract is preserved; control
   frames handled by `wsutil.ControlFrameHandler`; one write mutex per connection;
-  `CheckOrigin`, `ReadBufferSize`, `WriteBufferSize` options kept. The client
+  `CheckOrigin`, `ReadBufferSize`, `WriteBufferSize` options kept. A zero `ReadBufferSize`
+  reads the connection unbuffered, and `websocket.Default` keeps that zero. From S0E on, the
+  transport list that `engineio.Options` builds for an empty `Transports` holds its own
+  websocket transport with a `ReadBufferSize` of 4 KiB instead of `websocket.Default`: an
+  unbuffered read takes several read calls per message (`BenchmarkWebsocketRead`). The client
   (`engineio/client`) uses `ws.Dialer`. `gorilla/websocket` removed from `go.mod`. Decisions: `permessage-deflate` is not
   negotiated; `Transport.Proxy` is kept as an `http` CONNECT wrapper around `NetDial` (other proxy
   schemes fail the dial); `Transport.MaxPayload` (default 1 MiB, as polling) bounds one message,
@@ -767,7 +774,13 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   the session without a DISCONNECT, with it the sockets of its other namespaces, completes
   pending operations and reports the
   reason once, however many senders meet the full queue. A Node client reconnects after that
-  `transport close` and never after a DISCONNECT. Outbound limits apply across all
+  lost transport (*Disconnect reasons*) and never after a DISCONNECT. User code that outlives
+  its socket is bounded as well: an ended socket counts while user code of its worker (a
+  handler, `OnError` or `OnDisconnect`) has not returned, at most 64 ended sockets of a
+  session count at a time, and a socket that ends above that closes the session as a handler
+  queue overflow does, with `handler queue full`. With the slots of *CONNECT tasks*, the user
+  code of one session is thus bounded by its connected sockets, one per namespace, 65 ended
+  ones and `MaxConcurrentConnects` tasks. Outbound limits apply across all
   namespaces sharing a transport.
   A group counts until it is written, so everything emitted within one poll round trip has
   to fit; Node has no limit here. With 1024 groups, bursts of 500 and of 1000 emits closed
@@ -795,14 +808,34 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   `AttachmentTimeout`, `MaxConcurrentConnects` and `ConnectTimeout`, with `AckTimeout`
   above; G2 froze them.
 - **CONNECT tasks.** Each CONNECT to a registered namespace is one task: the middleware,
-  `OnConnect`, the answer and `OnError`. Per Engine.IO session at most
-  `MaxConcurrentConnects` (4) tasks run. Further CONNECTs wait in order of arrival, at most
-  64, and the `auth` payloads of the running and waiting ones together stay within
+  `OnConnect`, the answer, `OnError` and, for a socket that ends before its CONNECT ack,
+  `OnDisconnect` (*Callbacks*). The `*Socket` is created when the task starts; a CONNECT that
+  waits has none. Per Engine.IO session at most `MaxConcurrentConnects` (4) tasks hold a slot.
+  Further CONNECTs wait in order of arrival, at most 64, and the `auth` payloads of the
+  waiting CONNECTs and of the tasks that have not ended together stay within
   `HandlerQueueBytes`; one above either bound is refused with CONNECT_ERROR. The reader
-  never waits for a task. `ConnectTimeout` (10 s) counts from the start of a task. A task
-  keeps its slot until its callbacks actually returned, even after cancellation, so
+  never waits for a task. A task
+  keeps its slot until its callbacks actually returned, even after it ended, so
   non-cooperative callbacks cannot cause unbounded task creation; the CONNECTs behind four
-  such callbacks wait for them. Test ping/ACK progress during auth saturation.
+  such callbacks wait for them. `ConnectTimeout` (10 s) bounds both parts: a task counts it
+  from its start, and a CONNECT that has not started within `ConnectTimeout` of its arrival
+  closes the session with `handler queue full`, so that its client reconnects on a new
+  session. A CONNECT therefore gets its CONNECT ack or CONNECT_ERROR, or its session closes,
+  within twice `ConnectTimeout` of its arrival, also when callbacks ignore their context,
+  unless a later CONNECT or DISCONNECT of its client ended it first. The godoc of
+  `MaxConcurrentConnects` says that it has to fit the namespaces a client opens at once and
+  the time of their middleware. Test ping/ACK progress during auth saturation.
+  - *End of a task.* A task ends with its answer: the CONNECT ack, or a CONNECT_ERROR for a
+    rejection, for a recorded `Disconnect` or `Close` (*Choices of the runtime*) or at the
+    deadline. It ends *without an answer* when a CONNECT or a DISCONNECT for its namespace
+    arrives, or when its session is lost, drains (2.0) or closes. Every end but the CONNECT
+    ack ends the socket at once: its context is cancelled, it leaves the adapter, its
+    reservation is released and its `auth` no longer counts. A namespace is *pending* while
+    its CONNECT waits or its task has not ended; after the end it is free, although callbacks
+    of the task may still run, and they keep the slot and nothing else. After the end no
+    further callback of the task starts, except the `OnError` and `OnDisconnect` that
+    *Callbacks* gives to the return of a running `OnConnect`, and nothing a callback returns
+    later is sent to the client. Ending a CONNECT that waits runs no callback.
   - *Answer.* A task that starts reserves one group and 8 KiB plus the length of the
     namespace name in the outbound budgets, and every answer fits in that: the `message` of a
     CONNECT_ERROR is cut at a UTF-8 boundary to 1 KiB before JSON escaping, which makes at most
@@ -810,39 +843,65 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     no middleware runs and the session closes as an outbound overflow. The outbound budgets
     have to hold the reservations of `MaxConcurrentConnects` tasks; the godoc of the options
     says so.
-  - *Second CONNECT for a namespace.* While its CONNECT waits, the new one takes its place in
-    the queue. While its task runs, the new one replaces it: the context of the old task ends,
-    it sends nothing, and the new task takes over its slot once the running callback
-    returned. At most one replacement waits per namespace and the newest wins, so the newest
-    `auth` is the one that is checked. While its socket is connected, the session closes, as in
-    Node, and the client reconnects. This is what `disconnect()` and `connect()` in a row
-    need: Node's client sends no DISCONNECT for a CONNECT that is not answered yet.
+  - *Packets by state.* What a packet does follows from the state of its namespace on the
+    session. A namespace that is not registered is always free, and a CONNECT to it is
+    refused as unknown (2.2):
+
+    | State of the namespace | CONNECT | DISCONNECT | EVENT, ACK |
+    | --- | --- | --- | --- |
+    | free: no socket and not pending | a new task: it starts, waits for a slot or is refused by a bound | the session closes with `parse error` | dropped with a DEBUG record; while the session has sent no CONNECT, it closes with `parse error`, as the specification demands |
+    | pending | the pending one ends without an answer; then the new one is checked against both bounds as a waiting CONNECT. Accepted, it takes the place of a waiting one in the queue, or waits for the callbacks of the task it ended and takes over its slot | the pending one ends without an answer | dropped with a DEBUG record |
+    | connected | the session closes with `parse error` | the socket ends with `client namespace disconnect` | dispatched |
+    | any, while the session drains (2.0) | dropped | dropped | dropped |
+
+    - *CONNECT for a pending namespace.* This is what `disconnect()` and `connect()` in a row
+      need: Node's client sends no DISCONNECT for a CONNECT that is not answered yet. The
+      newest `auth` is the one that is checked, and at most one CONNECT waits per namespace.
+      The pending one ends first, also when the new one is then refused: its client has read
+      a CONNECT_ERROR and ignores a later ack, so no socket may open for it.
+    - *CONNECT for a connected namespace.* A client that has already sent events after the
+      first ack would lose them without notice if the socket were replaced; a closed session
+      is visible and converges, because each namespace sends one CONNECT after the
+      reconnection. `manager.socket("/b")` followed by `connect()` on an open manager sends
+      two CONNECTs in a row. A namespace whose first task has not ended takes the second as a
+      replacement. One that is already connected, as a namespace without callbacks is at
+      once, closes the session: every namespace of that manager disconnects, reconnects and
+      ends connected. Node usually accepts both CONNECTs and keeps two sockets.
+    - *DISCONNECT for a free namespace.* It closes the session, as in Node. It can cross the
+      server's own DISCONNECT while a CONNECT of the same client follows it; that client
+      ignores the ack of the CONNECT, and the server would keep a socket without a client.
+      An EVENT or ACK can cross the server's DISCONNECT in the same way and is only dropped,
+      where Node closes the session.
 - **Disconnect reasons.** `OnDisconnect` and the 2.4 `Disconnect` hook get one of these;
-  2.4S adds the constants. The first cause wins.
+  2.4S adds the constants. The first cause wins. The hook fires only for a socket whose
+  CONNECT ack was queued, so that it pairs with a successful `ConnectEnd`; `OnDisconnect` also
+  runs for some sockets without one (*Callbacks*). A client sees *a lost transport* as
+  `transport close`, or as `transport error` on polling when no poll was waiting at the
+  close, because its next poll is answered with HTTP 400.
 
   | Reason | Cause | Node's server reason | Node client sees |
   | --- | --- | --- | --- |
   | `transport close`, `transport error`, `ping timeout` | the Engine.IO session ended so | the same | its own transport reason; it reconnects |
-  | `parse error` | a malformed packet, an exceeded inbound limit, an expired `AttachmentTimeout`, a packet before the first CONNECT or a CONNECT for a connected namespace | `forced close` | `transport close`; it reconnects |
-  | `client namespace disconnect` | a DISCONNECT from the peer | the same | `io client disconnect` |
+  | `parse error` | a malformed packet, an exceeded inbound limit, an expired `AttachmentTimeout`, a packet before the first CONNECT, a CONNECT for a connected namespace or a DISCONNECT for a free one (*Packets by state*) | `forced close` for a malformed packet, for that CONNECT and for that DISCONNECT; on polling with no poll waiting, `forced server close` for the two and none measured for a malformed packet; `transport error` for a message over the size limit; none for a session without a socket and for the attachment timeout, which Node does not have | a lost transport; it reconnects |
+  | `client namespace disconnect` | a DISCONNECT from the peer; before the CONNECT ack also the CONNECT that ends a pending task | the same for a DISCONNECT | `io client disconnect` |
   | `server namespace disconnect` | `Socket.Disconnect` and `Socket.Close`, as Node's `disconnect(false)` and `disconnect(true)` | the same | `io server disconnect`; it does not reconnect |
-  | `server shutting down` | `Server.Shutdown` and `Server.Close` | the same | `transport close`; it reconnects |
-  | `write buffer full`, `handler queue full` | the overflow of that queue, for every socket of the session; the Engine.IO reason is `forced close` | none, Node has no limit | `transport close`; it reconnects |
+  | `connect timeout` | `ConnectTimeout` expired while `OnConnect` ran | none, Node has no such limit | `connect_error`; it does not retry by itself |
+  | `server shutting down` | `Server.Shutdown` and `Server.Close` | the same | a lost transport; it reconnects |
+  | `write buffer full`, `handler queue full` | the overflow of that queue; `handler queue full` also for a socket that ends above the 64 ended ones whose worker still runs and for a CONNECT that waited `ConnectTimeout`. For every socket of the session; the Engine.IO reason is `forced close` | none, Node has no limit | a lost transport; it reconnects |
 
 - **Choices of the runtime** that the rules above leave open:
 
   | Question | Decision | Reason |
   | --- | --- | --- |
   | `Join` and `Leave` in a middleware | recorded, applied with the ID room once the middleware passed, forgotten on a rejection; `Rooms` is empty until then, where Node's `socket.rooms` shows the room at once | the socket stays in no room, and a middleware can place it |
-  | `Disconnect` or `Close` during a CONNECT task, from any goroutine | recorded, returns nil and takes effect when the running callback returned or at the deadline; until then the socket works as before. After a middleware: no later callback starts and the client gets a CONNECT_ERROR with the message of `ErrSocketClosed`. After an `OnConnect` that returned nil: CONNECT ack, the accepted emits, DISCONNECT, then `OnDisconnect`. A callback that returned an error, or the deadline: the usual CONNECT_ERROR. `Close` then drains and closes the session, also after a task that ended without an answer | no accepted emit is lost, and a Node client sees `connect` and `io server disconnect` as with Node. In a Node middleware `disconnect()` does nothing |
-  | when a namespace can be connected again | releasing it and queueing its DISCONNECT or CONNECT_ERROR are one step under the lock of the session; at the deadline of a task too, although its callback still runs | a CONNECT the client sends on reading the packet is accepted, and no packet of the next socket precedes the farewell of the last one |
-  | when the CONNECT slot is free | after the middleware, `OnConnect` and `OnError` of the task returned | all three are user code the slot bounds |
-  | `ConnectTimeout` expires | CONNECT_ERROR, not a closed session: only one namespace is concerned, and the application can call `connect()` again. Node has no limit for a middleware: it closes the transport after its `connectTimeout` when the session has joined no namespace. After a CONNECT_ERROR Node's client does not retry by itself | the other namespaces of the session go on |
-  | `ConnectTimeout` expires in `OnConnect` | an `OnConnect` error: once `OnConnect` returned, `OnError` gets its error, or the context's error when it returned nil | the application otherwise misses a rejection it caused |
+  | `Disconnect` or `Close` during a CONNECT task, from any goroutine | recorded, returns nil and takes effect when the running callback returned or when the task ends, whichever is first; until then the socket works as before. After a middleware: no later callback starts and the client gets a CONNECT_ERROR with the message of `ErrSocketClosed`. After an `OnConnect` that returned nil: CONNECT ack, the accepted emits, DISCONNECT, then `OnDisconnect`. A callback that returned an error, or the deadline: the usual CONNECT_ERROR. An end without an answer: nothing is sent. In each case a recorded `Close` then drains and closes the session. On a socket that has ended, both calls return nil and do nothing | no accepted emit is lost, and a Node client sees `connect` and `io server disconnect` as with Node. In a Node middleware `disconnect()` does nothing |
+  | when a namespace can be connected again | releasing it and queueing its DISCONNECT or CONNECT_ERROR are one step under the lock of the session; at the deadline of a task too, although its callback still runs: the task has ended, so a later CONNECT is a new one that waits for no callback. An end without an answer releases it under the same lock | a CONNECT the client sends on reading the packet is accepted, and no packet of the next socket precedes the farewell of the last one |
+  | when the CONNECT slot is free | after the middleware, `OnConnect`, `OnError` and, for a socket that ended before its CONNECT ack, `OnDisconnect` of the task returned | all four are user code the slot bounds |
+  | `ConnectTimeout` expires in a task | CONNECT_ERROR, not a closed session: only one namespace is concerned, and the application can call `connect()` again. Node has no limit for a middleware: it closes the transport after its `connectTimeout` when the session has joined no namespace. After a CONNECT_ERROR Node's client does not retry by itself | the other namespaces of the session go on |
+  | `ConnectTimeout` expires in `OnConnect` | an `OnConnect` error: once `OnConnect` returned, `OnError` gets its error, or the context's error when it returned nil. After a nil return `OnDisconnect` follows with `connect timeout` | the application otherwise misses a rejection it caused, and keeps what `OnConnect` stored |
   | start of a queued event | the decision under the socket's lock; the first line of a handler decided earlier can run after `Disconnect` returned | nothing can stop a call that is already decided |
   | which handler runs | descriptors and `OnRaw` are looked up when the event starts, the three callbacks as in *Callbacks* | a handler may be registered on a live namespace |
-  | packet for a namespace without a socket | the session closes with `parse error` while it has not sent any CONNECT, as the specification demands; afterwards the packet is dropped with a DEBUG record, where Node closes the session | the packet may cross the server's own DISCONNECT |
-  | session that joined no namespace | kept while its heartbeat lives, whether it sent no CONNECT, all were rejected or a middleware still runs; Node closes it after its `connectTimeout` of 45 s | the specification sets no limit, and one is an additive option |
+  | session that joined no namespace | kept while its heartbeat lives, whether it sent no CONNECT, all were rejected or a middleware still runs; Node closes it after its `connectTimeout` of 45 s. Only a CONNECT that waits has a bound (*CONNECT tasks*) | the specification sets no limit, and one is an additive option |
 
   *Membership and data have one path.* The end of a socket, every room change and `SetData`
   each go through one internal function under the lock of the socket, and ending removes the
@@ -850,13 +909,23 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   writes the end, S1b the room changes, S3 `SetData`; 5L-B wraps these functions with its
   synchronization boundary, which it takes between the two locks.
 
+  *No application code under a lock.* Nothing of the application runs under the lock of a
+  socket, the lock of a session or that boundary: no callback or handler, no codec, no
+  `MarshalJSON`, no `Error` method of a returned error, no logger and no hook. The server
+  takes what it needs under the lock and calls after it released it; `Snapshot` copies the
+  reference to the stored data under the lock and encodes it afterwards. The exceptions are
+  the four adapter methods of 2.2 and the observer callback of 5L, which run under these
+  locks by their own rules: they neither block nor call back. S3 tests the rule with a
+  `MarshalJSON` that blocks and with one that calls its socket while an event arrives, and
+  B1 repeats both with an observer registered.
+
   *Differences from Node* are recorded in V2_PROTOCOL by the stage that implements them:
 
   | Stage | Difference |
   | --- | --- |
-  | S1a | a packet for a namespace without a socket after a CONNECT; no `connectTimeout`; the outbound limits; `parse error` and `write buffer full` for `forced close` |
-  | SC | `Disconnect`, `Close` and `Join` in a middleware; at most 4 running and 64 waiting CONNECTs; the replacement of a pending CONNECT; `ConnectTimeout`; the length of a CONNECT_ERROR message, and no `data` in it |
-  | S1b | the limit of the handler queue |
+  | S1a | an EVENT or ACK for a free namespace after a CONNECT, which is dropped; a CONNECT for a connected namespace, which Node usually accepts; no `connectTimeout`; the outbound limits; the reason `parse error` where Node reports `forced close`, `forced server close`, `transport error` or none |
+  | SC | `OnConnect` runs before the CONNECT ack and can reject, so the client's `connect` waits for it, an `EmitWithAck` awaited in it gets no answer and `OnDisconnect` can follow it without an ack; `Disconnect`, `Close` and `Join` in a middleware; at most 4 running and 64 waiting CONNECTs, and the session closed after a wait of `ConnectTimeout`; a pending CONNECT ended by a CONNECT or a DISCONNECT; `ConnectTimeout`; the length of a CONNECT_ERROR message, and no `data` in it |
+  | S1b | the limit of the handler queue and of the ended sockets whose worker still runs |
   | S2 | what `emitWithAck()` and `timeout()` callers get in both acknowledgement conventions; `ConnectError` replaces the entry on `data` |
   | S3 | the handshake `query` of engine.io before 6.6.5; the zone abbreviation in `time` |
 
@@ -974,17 +1043,18 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     adds its `Data` as `data`. `Data` that is not valid JSON, or that makes the answer
     larger than its reservation, is left out with a `socketio: unhandled error` record. When
     `ConnectTimeout` expires first, the CONNECT_ERROR is queued at the deadline with the
-    message of the context's error, and a later return of the middleware or `OnConnect` is
-    ignored (its slot is held until it returns, *CONNECT tasks*). A rejection, an expired
-    `ConnectTimeout` or a session lost during the task cancels `s.Context()` and removes the
-    socket from the adapter. A task ends *without an answer* when its session is lost or
-    drains (2.0) or a later CONNECT replaces it.
+    message of the context's error, and a later return of the middleware or `OnConnect`
+    sends nothing to the client (its slot is held until it returns, *CONNECT tasks*); what
+    `OnConnect` returns then reaches `OnError` and `OnDisconnect` as *Choices of the runtime*
+    says. Every end of a task but the CONNECT ack cancels `s.Context()` and removes the socket
+    from the adapter (*CONNECT tasks*, *End of a task*).
   - *Adapter membership.* While the middleware runs, the socket is in no room: no broadcast
     selects it and `LocalSockets().Snapshot` reports it absent. Once the middleware has
     passed, it joins the room named by its ID before `OnConnect` runs, as a Node socket
     joins it before its `connection` handlers run. From then on, while its CONNECT ack is
     still pending, broadcasts, `Deliver` and `Snapshot`, and therefore `Sockets`, `RoomLen`
-    and `FetchSockets`, see it and every room it joins; a rejection removes it. When the
+    and `FetchSockets`, see it and every room it joins; a rejection, or another end of the
+    task before the ack, removes it. When the
     socket ends, it leaves every room, its ID room included, and `Snapshot` reports it
     absent, before `OnDisconnect` runs, as v1 does and as Node does before its `disconnect`
     event. Inside `OnDisconnect`, `Rooms` is empty, `RoomLen` and `Sockets` exclude the
@@ -994,18 +1064,19 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     ack is queued, every packet queued on it from any goroutine (an emit, `SendPacket`,
     `RequestAck`, a broadcast or adapter `Deliver` that selects it through a room joined in
     `OnConnect`) waits behind the CONNECT ack in submission order, counts toward the
-    outbound budgets and is written after the CONNECT packet. On rejection those packets are
-    discarded, as a library close discards; an emit that already returned stays returned,
+    outbound budgets and is written after the CONNECT packet. When the task ends in another
+    way than the CONNECT ack, those packets are discarded, as a library close discards; an emit that already returned stays returned,
     and a pending `RequestAck` or `EmitWithAck` ends with `ErrSocketClosed`. An `EmitWithAck`
     awaited inside `OnConnect` cannot be answered before the CONNECT ack, so it ends at the
     deadline of the `OnConnect` context; the godoc says so.
   - *Contexts.* `Socket.Context()` exists from the creation of the `*Socket`, derives from the
-    session context (2.0) and is cancelled once when the socket ends: a rejected CONNECT, a
+    session context (2.0) and is cancelled once when the socket ends: a CONNECT task that
+    ends in another way than the CONNECT ack (*End of a task*), a
     namespace DISCONNECT from either side, `Disconnect`, `Close`, the session's close, or
     the server's `Shutdown` or `Close`. `Connected()` reports `s.Context().Err() == nil`, so
-    it is true inside middleware and `OnConnect` unless the socket was already lost or its
-    task replaced. The `ctx` of middleware and `OnConnect` derives from `s.Context()` with
-    the `ConnectTimeout` deadline and ends with the CONNECT task. The `ctx` of an event
+    it is true inside middleware and `OnConnect` until the task ends. The `ctx` of middleware
+    and `OnConnect` derives from `s.Context()` with the `ConnectTimeout` deadline and ends
+    with the CONNECT task. The `ctx` of an event
     handler (descriptor or `OnRaw`) carries the values of `s.Context()` and the values of
     the context the 2.4 `EventStart` hooks return, without that context's deadline or
     cancellation, and is done exactly when `s.Context()` is done: it has no deadline of its
@@ -1021,12 +1092,20 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     returns; an `OnDisconnect` registered later is not called for sockets already connected.
     No callback runs on the reader. When a socket ends, events in its handler queue that
     have not started are discarded: no handler runs for them and no ACK reply is queued.
-    `OnDisconnect` runs once for each socket whose CONNECT ack was queued, on that socket's
-    worker queue after the handler running at the end returned, with a 2.4 disconnect
-    reason; it is not called for a rejected CONNECT. `Server.Shutdown` waits, within its
+    `OnDisconnect` is the counterpart of `OnConnect`. It runs exactly once for each socket
+    whose `OnConnect` returned nil and, on a namespace without `OnConnect`, for each socket
+    whose CONNECT ack was queued, with the reason of what ended the socket (*Disconnect
+    reasons*). For a socket whose ack was queued it runs on that socket's worker queue after
+    the handler running at the end returned. A socket can end while its `OnConnect` runs
+    (*End of a task*). When that `OnConnect` then returns nil, no ack is queued and
+    `OnDisconnect` runs in the CONNECT task, after `OnError` in the deadline case, so that
+    what `OnConnect` stored for the socket is always released; inside it the socket is as in
+    every `OnDisconnect` (*Adapter membership*). `OnDisconnect` is not called when a
+    middleware or `OnConnect` rejected the CONNECT, nor when the task ended before
+    `OnConnect` started. `Server.Shutdown` waits, within its
     deadline, for the `OnDisconnect` calls of the sockets it ends, as v1 `Server.Close`
-    waited for them, and for the middleware, `OnConnect` and `OnError` of the CONNECT tasks it
-    ends; `Server.Close` waits for none of them. 2.3S amends the `Shutdown` godoc, in
+    waited for them, and for the middleware, `OnConnect`, `OnError` and `OnDisconnect` of the
+    CONNECT tasks it ends; `Server.Close` waits for none of them. 2.3S amends the `Shutdown` godoc, in
     wording only, to state that wait. `OnError` runs on
     the socket's worker queue, or for an `OnConnect` error in the CONNECT task after the
     CONNECT_ERROR, if any, is queued, always with the socket concerned (never nil). It receives
@@ -1044,9 +1123,10 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     | a handler result that cannot be encoded | present | `internal_error` envelope | yes | `socketio: unhandled error` |
     | `OnConnect` error | n/a | CONNECT_ERROR | yes | none |
     | `OnConnect` error of a task that ended without an answer | n/a | none | no when it matches the error or the cause of the task's context, else yes | none |
+    | `OnConnect` that returns after its deadline | n/a | none; the CONNECT_ERROR was queued at the deadline | yes: its error, or the context's error when it returned nil | none |
     | middleware rejection | n/a | CONNECT_ERROR | no | none |
     | an error returned to its caller (an emit's encoding error, `ErrTooManyPendingAcks`, an ack timeout) | n/a | none | no | none; the caller has it |
-    | outbound or handler queue overflow | n/a | the session closes | no; `OnDisconnect` gets the reason | `socketio: unhandled error` |
+    | outbound or handler queue overflow, and the two other causes of `handler queue full` | n/a | the session closes | no; `OnDisconnect` gets the reason | `socketio: unhandled error` |
     | `Data` that cannot be encoded (*Data*) | n/a | none | no | `socketio: unhandled error` |
     | `Data` of a `ConnectError` that is left out | n/a | CONNECT_ERROR without `data` | no | `socketio: unhandled error` |
     | CONNECT to an unknown namespace | n/a | CONNECT_ERROR | no (no socket) | `socketio: unhandled error` |
@@ -1249,7 +1329,9 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   an `OnConnect` error reaches a `socket.io-client@4` caller as `connect_error` with its
   message and reaches `OnError`, a middleware rejection does not reach `OnError`, and
   `OnDisconnect` is called for neither; an `OnConnect` that ignores its context past
-  `ConnectTimeout` gets the CONNECT_ERROR at the deadline; an emit, a `SendPacket` and a
+  `ConnectTimeout` gets the CONNECT_ERROR at the deadline; an `OnConnect` that returns nil
+  after its session was lost, its task was replaced or its deadline passed is followed by
+  one `OnDisconnect` with the reason of that end; an emit, a `SendPacket` and a
   broadcast to a room joined in `OnConnect`, sent from another goroutine while `OnConnect`
   blocks, reach the client after its CONNECT ack in submission order, none reaches it when
   `OnConnect` then fails, and an `EmitWithAck` queued then ends with `ErrSocketClosed`;
@@ -1584,7 +1666,7 @@ Hook lifecycle contract (result/reason values are documented closed enums):
 | New-session handshake | HandshakeStart before checker/accept | HandshakeEnd on success or every failure path | result, duration, error; SID may be empty on rejection |
 | Invalid request for an existing session | none | RequestRejected | log diagnostic only; never counted as a new handshake |
 | Transport upgrade | UpgradeStart | UpgradeEnd on success, timeout, rejection or close | original/target transport; change current transport only on success |
-| Namespace connect | ConnectStart | ConnectEnd | count socket only after CONNECT queued successfully; a CONNECT that is replaced while it waits, or that arrives while the session drains, has neither call |
+| Namespace connect | ConnectStart | ConnectEnd | count socket only after CONNECT queued successfully; a CONNECT that ends while it waits, or that arrives while the session drains, has neither call; `Disconnect` fires only after a successful `ConnectEnd` (2.3 *Disconnect reasons*) |
 | Inbound event | EventStart, including unknown/decode-error cases | EventEnd after handler/ack enqueue or rejection | ok, error, no_handler, decode_error, closed; AckQueued is not wire delivery |
 | Emit with ack | EmitStart before enqueue | EmitEnd on reply, timeout, cancellation, enqueue failure or disconnect | one pending increment/decrement; result includes canceled and error |
 | Broadcast | BroadcastStart | BroadcastEnd | partial local enqueue count and broker acceptance; never infer remote delivery |
