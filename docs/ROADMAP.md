@@ -107,7 +107,7 @@ package fails when a library goroutine remains after cleanup, as
 | --- | --- | --- | --- | --- | --- |
 | S0E | A | `engineio.Lifecycle` (2.0): session context, close reasons, the handshake request, whose type is declared in `engineio/session` with an alias in `engineio`; the websocket transport of the list that `engineio.Options` builds for an empty `Transports` reads with a 4 KiB buffer (2.1), while `websocket.Default` and a zero `ReadBufferSize` of an application's own transport stay unbuffered; the close reason of a websocket connection that its peer ends (2.3 *End of a websocket connection*) | `engineio/conn.go`, `engineio/server.go`, `engineio/options.go`, new `engineio/session/lifecycle.go`, `engineio/session/session.go`, new `engineio/internal/handshake.go`, `engineio/client/client.go`, `engineio/transport/polling/connect.go`, in `engineio/transport/websocket/` only the state that tells the end of a connection by its peer from a protocol violation, `engineio/session_log_test.go`, a benchmark in `engineio/`, three tests of rules of 2.1 in `engineio/session_log_test.go`, `engineio/payload/` and `engineio/transport/polling/` | the context, `CloseReason` and `CloseWithReason` of `engineio/session/observer.go`; from `observe.go` only the `SetLifetime` call, as an internal hook | 219/887 |
 | S0N | none | `NewServer`, `Server.Namespace` with *Names*, *Creation* and *Shutdown* of 2.2; the nil or zero `Server` (2.0); adapter ownership; the 1024 default; the godoc of nil `Adapter` and the lock rule of `Adapter` and `LocalSockets` (2.2) | `server.go`, `namespace.go`, `options.go`, `adapter.go`, `adapter_memory_test.go`, new `readiness_test.go`, `skeleton_test.go` | `server.go`: `creation`, `Namespace`, `create`, `begin`, `finish`, `wait` | 374/1110 |
-| S1a | S0E, S0N | sessions: accept loop, reader and writer, outbound queue with its budgets and the limit of one polling response, inbound limits, `ServeHTTP`; CONNECT of a registered namespace without callbacks, refusal of an unknown one, the free and connected rows of 2.3 *Packets by state*; `Context`, `Connected`, `SendPacket`, `Disconnect`, the one function that ends a socket; basic `Shutdown`/`Close` with the drop of a CONNECT that arrives later; root goroutine check; the status text of `v2/README.md` and the comments of `errors.go`. It keeps the handshake request and the creation time for S3 | `server.go`, `namespace.go`, `socket.go`, `errors.go`, new `session.go`, `outbound.go` | `session.go`, `outbound.go`, the matching parts of `server.go` (with `lookup`), `socket.go`, `namespace.go`; from `runtime_test.go` and `polling_test.go` the peers and the disconnect, overflow and polling tests | 750/1100 |
+| S1a | S0E, S0N | sessions: accept loop, reader and writer, outbound queue with its budgets and the limit of one polling response, inbound limits, `ServeHTTP`; CONNECT of a registered namespace without callbacks, refusal of an unknown one, the free and connected rows of 2.3 *Packets by state*; `Context`, `Connected`, `SendPacket`, `Disconnect`, the one function that ends a socket; basic `Shutdown`/`Close` with the drop of a CONNECT that arrives later; root goroutine check; the status text of `v2/README.md` and the comments of `errors.go`. It keeps the handshake request and the creation time for S3 | `server.go`, `namespace.go`, `socket.go`, `errors.go`, `options.go` (godoc), new `session.go`, `outbound.go`, `main_test.go`, `runtime_test.go`, `session_test.go`, `skeleton_test.go`, `adapter_memory_test.go`, `readiness_test.go` | `session.go`, `outbound.go`, the matching parts of `server.go` (with `lookup`), `socket.go`, `namespace.go`; from `runtime_test.go` and `polling_test.go` the peers and the disconnect, overflow and polling tests | 998/1513 |
 | SC | S1a | the CONNECT task (2.3 *CONNECT tasks*, *Choices of the runtime*): `Use`, `Auth`, `OnConnect`, `OnDisconnect` on the worker and in the task, slots, waiting and its bound, the pending row of *Packets by state*, reservation, `ConnectTimeout`, `Disconnect` in a task, packets held behind the CONNECT ack, ends without an answer; the middleware and callbacks that a factory registers on the namespace it receives (2.2 *Registration in the factory*). It keeps the auth payload for S3 | new `connect.go`, `dispatch.go` (the worker); `session.go`, `outbound.go`, `namespace.go`, `socket.go`, `server.go`, `options.go` (godoc) | `socket.go`: `connect`, `enter`, `open`; `session.go`: `connect`, `release`; `namespace.go`: `admit`, `Use`, `Auth`, the callbacks; `TestConnect` | 560/1400 |
 | SN | SC | Node harness: `socket.io-client` 4 against a Go server, in the `conformance-v2` job; each later stage adds a file of cases | `internal/conformance/`, `Makefile`, `.github/workflows/ci.yaml`, `.github/changes/` | none | 0/600 |
 | S1b | SC; merges after SN | descriptors and codecs, handler queue that grows on demand, the bound on ended sockets whose worker still runs, `OnRaw`, acks, `EmitWithAck`, `Join`, `Leave` and the one function for room changes, broadcast encoded once, `LocalSockets`, held broadcasts and acks; handlers and `OnRaw` that a factory registers on the namespace it receives (2.2 *Registration in the factory*) | new `codec.go`, `local.go` (`LocalSockets`, broadcast); `dispatch.go`, `event.go`, `socket.go`, `session.go`, `namespace.go`, `connect.go`, `adapter.go`, `options.go` (godoc), new `bench_test.go` | `codec.go`, `dispatch.go`, `event.go`, the matching parts of `socket.go` and `namespace.go` | 720/1260 |
@@ -315,7 +315,7 @@ frozen declaration. API.md (*Frozen contract*) lists the result; this table owns
 | `Endpoint.RequestAck` | settled: returns the raw `parser.Arguments` | the ack of Node is positional arguments; the error-first convention is applied by `AckEvent` above the endpoint | typed decoding (2.3S) |
 | Result and reason domains | moved out: upgrade results, request-rejection reasons, disconnect reasons, adapter results | the roadmap does not enumerate them and the hook fields are strings; a constant added later is additive | 2.4 (`docs/OBSERVABILITY.md`) |
 | `ChainHooks`, `LoggingHooks` | settled: signatures declared in both packages as in 2.4, returning nil | the signatures are fixed by 2.4; the behaviour needs the fire points | 2.4E, 2.4S |
-| `Server.ServeHTTP` | settled: declared, the skeleton answers 501 | the signature is `http.Handler`, asserted by 2.1 | 2.1, 2.3S |
+| `Server.ServeHTTP` | settled: the Engine.IO endpoint | the signature is `http.Handler`, asserted by 2.1 | 2.1, 2.3S |
 | Lifecycle context of `Socket` and `Namespace`, disconnect, connection callbacks, socket data (`SetData`/`Data`), descriptor codec binding | moved out | they need the runtime design; each is an added declaration | 2.3S |
 | Namespace API for external adapters (local sockets, local delivery of a received broadcast) | settled: `LocalSockets` (`Deliver`, `Snapshot`) in `adapter.go` and `Namespace.LocalSockets()` in `namespace.go`, with a fixture and a negative fixture | the memory adapter is its first user and 2B writes it in parallel with the runtime of 2C, so the seam must exist before either starts; a broker adapter calls the same two methods for a received broadcast. 2A owns both declarations; 2.2 never edits `namespace.go`; 2.3S fills the body and may not change the signatures | body: 2.3S (2C-S) |
 | Received `ServerSideEmit` (delivery to application handlers, acks of server-side emits) | moved out | no memory-adapter or 2B consumer: a single node has no peer to receive from | 4b, additively, with 2.3S |
@@ -753,12 +753,12 @@ Go/Node interoperability, 2.0 lifecycle tests and dispatch benchmark baseline.
   placeholder validation, wire errors and the `JSON[T]` argument codec beside them, and
   2.3S binds a codec to a descriptor, both without changing the frozen declarations. A
   value passed to a callee is borrowed for the call; a returned value is owned by the
-  caller. 2.3P is on `master` and unreleased (the M3 tags release it); the root calls none of it
-  yet. What 2.3S still does with it: map `socketio.Options` to `parser.Limits`
-  (`MaxEventBytes`, `MaxAttachments`, `AttachmentTimeout`), arm a timer on
-  `Assembler.Deadline`, translate the parser errors into `ErrMessageTooLarge`,
-  `ErrTooManyAttachments` and the `parse error` close, allocate acknowledgement IDs, and
-  build `Args2` and the typed ack convention from `JSON[T]`, `Concat` and `Slice`.
+  caller. 2.3P is on `master` and unreleased (the M3 tags release it). The
+  sessions of S1a map `socketio.Options` to `parser.Limits` (`MaxEventBytes`,
+  `MaxAttachments`, `AttachmentTimeout`), arm a timer on `Assembler.Deadline` and translate
+  the parser errors into `ErrMessageTooLarge`, `ErrTooManyAttachments` and the `parse error`
+  close. What 2.3S still does with it: allocate acknowledgement IDs, and build `Args2` and
+  the typed ack convention from `JSON[T]`, `Concat` and `Slice`.
 - New model `Server → Namespace → Socket` replacing `conn`/`namespaceConn`. Explicit
   CONNECT for `/`. Each `Socket` owns a `context.Context` cancelled on disconnect.
 - Generics-first public API; reflection-based `OnEvent(string, interface{})` is
@@ -927,16 +927,20 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     - *CONNECT for a connected namespace.* A client that has already sent events after the
       first ack would lose them without notice if the socket were replaced; a closed session
       is visible and converges, because each namespace sends one CONNECT after the
-      reconnection. `manager.socket("/b")` followed by `connect()` on an open manager sends
-      two CONNECTs in a row. A namespace whose first task has not ended takes the second as a
-      replacement. One that is already connected, as a namespace without callbacks is at
+      reconnection, unless the client calls `connect()` again in a `connect` handler: that
+      loops, with Node too. `manager.socket("/b")` followed by `connect()` on an open manager
+      sends two CONNECTs in a row. A namespace whose first task has not ended takes the second
+      as a replacement. One that is already connected, as a namespace without callbacks is at
       once, closes the session: every namespace of that manager disconnects, reconnects and
-      ends connected. Node usually accepts both CONNECTs and keeps two sockets.
+      ends connected. Over websocket Node accepts both CONNECTs and keeps two sockets; over
+      polling, where they arrive in one request, it closes the session.
     - *DISCONNECT for a free namespace.* It closes the session, as in Node. It can cross the
       server's own DISCONNECT while a CONNECT of the same client follows it; that client
       ignores the ack of the CONNECT, and the server would keep a socket without a client.
       An EVENT or ACK can cross the server's DISCONNECT in the same way and is only dropped,
       where Node closes the session.
+    - *CONNECT_ERROR from a client.* Only a server sends it: it closes the session with
+      `parse error` in every state but a drain, as in Node.
 - **Disconnect reasons.** `OnDisconnect` and the 2.4 `Disconnect` hook get one of these;
   2.4S adds the constants. The first cause wins. The hook fires only for a socket whose
   CONNECT ack was queued, so that it pairs with a successful `ConnectEnd`; `OnDisconnect` also
@@ -947,7 +951,7 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   | Reason | Cause | Node's server reason | Node client sees |
   | --- | --- | --- | --- |
   | `transport close`, `transport error`, `ping timeout` | the Engine.IO session ended so; *End of a websocket connection* below says which of them a websocket connection gives | the same | its own transport reason; it reconnects |
-  | `parse error` | a malformed packet, an exceeded inbound limit, an expired `AttachmentTimeout`, a packet before the first CONNECT, a CONNECT for a connected namespace or a DISCONNECT for a free one (*Packets by state*) | `forced close` for a malformed packet, for that CONNECT and for that DISCONNECT; on polling with no poll waiting, `forced server close` for the two and none measured for a malformed packet; `transport error` for a message over the size limit; none for a session without a socket and for the attachment timeout, which Node does not have | a lost transport; it reconnects |
+  | `parse error` | a malformed packet, an exceeded inbound limit, an expired `AttachmentTimeout`, a packet before the first CONNECT, a CONNECT for a connected namespace or a DISCONNECT for a free one (*Packets by state*) | `forced close` for a malformed packet, for that CONNECT and for that DISCONNECT; on polling with no poll waiting, `forced server close` for the two and, for a malformed packet, `forced close` when the next poll arrives; `transport error` for a message over the size limit; none for a session without a socket and for the attachment timeout, which Node does not have | a lost transport; it reconnects |
   | `client namespace disconnect` | a DISCONNECT from the peer; before the CONNECT ack also the CONNECT that ends a pending task | the same for a DISCONNECT | `io client disconnect` |
   | `server namespace disconnect` | `Socket.Disconnect` and `Socket.Close`, as Node's `disconnect(false)` and `disconnect(true)` | the same | `io server disconnect`; it does not reconnect |
   | `connect timeout` | `ConnectTimeout` expired while `OnConnect` ran | none, Node has no such limit | `connect_error`; it does not retry by itself |
@@ -985,7 +989,9 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   takes what it needs under the lock and calls after it released it; `Snapshot` copies the
   reference to the stored data under the lock and encodes it afterwards. The exceptions are
   the four adapter methods of 2.2 and the observer callback of 5L, which run under these
-  locks by their own rules: they neither block nor call back. S3 tests the rule with a
+  locks by their own rules: they neither block nor call back. A log handler runs under no
+  lock but can run on the reader, as those of Engine.IO do, so the godoc of `Options` says
+  that one that blocks delays the heartbeat. S3 tests the rule with a
   `MarshalJSON` that blocks and with one that calls its socket while an event arrives, and
   B1 repeats both with an observer registered.
 
@@ -993,7 +999,7 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
 
   | Stage | Difference |
   | --- | --- |
-  | S1a | an EVENT or ACK for a free namespace after a CONNECT, which is dropped; a CONNECT for a connected namespace, which Node usually accepts; no `connectTimeout`; the outbound limits; the reason `parse error` where Node reports `forced close`, `forced server close`, `transport error` or none |
+  | S1a | an EVENT or ACK for a free namespace after a CONNECT, which is dropped; a CONNECT for a connected namespace, which Node accepts over websocket; no `connectTimeout`; the outbound limits; the reason `parse error` where Node reports `forced close`, `forced server close`, `transport error` or none |
   | SC | `OnConnect` runs before the CONNECT ack and can reject, so the client's `connect` waits for it, an `EmitWithAck` awaited in it gets no answer and `OnDisconnect` can follow it without an ack; `Disconnect`, `Close` and `Join` in a middleware; at most 4 running and 64 waiting CONNECTs, and the session closed after a wait of `ConnectTimeout`; a pending CONNECT ended by a CONNECT or a DISCONNECT; `ConnectTimeout`; the length of a CONNECT_ERROR message, and no `data` in it |
   | S1b | the limit of the handler queue and of the ended sockets whose worker still runs |
   | S2 | what `emitWithAck()` and `timeout()` callers get in both acknowledgement conventions; `ConnectError` replaces the entry on `data` |
@@ -1200,6 +1206,8 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     | `Data` that cannot be encoded (*Data*) | n/a | none | no | `socketio: unhandled error` |
     | `Data` of a `ConnectError` that is left out | n/a | CONNECT_ERROR without `data` | no | `socketio: unhandled error` |
     | CONNECT to an unknown namespace | n/a | CONNECT_ERROR | no (no socket) | `socketio: unhandled error` |
+    | a packet that closes the session with `parse error` | n/a | the session closes | no; `OnDisconnect` gets the reason | `socketio: unhandled error` |
+    | a queued message that the transport refuses, such as one over `Engine.MaxPayload` | n/a | the session closes with `transport error` | no; `OnDisconnect` gets the reason | `socketio: unhandled error` |
 
     The client `OnError` (2.3C) receives the same rows for its own handlers, plus a
     CONNECT_ERROR from the server; the end of a session is not an error on either side.
@@ -1824,11 +1832,15 @@ records not emitted by v1, with these keys:
 | socketio | `socketio: emit` | TRACE | `sid`, `nsp`, `event`, `ack_id` |
 | socketio | `socketio: broadcast` | TRACE | `nsp`, `room`, `event`, `recipients` |
 | socketio | `socketio: handler error` | WARN | `sid`, `nsp`, `event`, `err` |
+| socketio | `socketio: unhandled error` | WARN | `sid`, `err`, `nsp` when it is known |
+| socketio | `socketio: packet dropped` | DEBUG | `sid`, `nsp`, `type` |
+| socketio | `socketio: session close failed` | DEBUG | `sid`, `err` |
 
 In v2, `socketio: handler error` (WARN) replaces v1's `socketio: unhandled error` for
 handler errors. These v1 triggers keep `socketio: unhandled error`: decode errors, the
-encoding error of a handler result and an overflow. So
-do four triggers new in v2: a CONNECT to an unknown namespace, for which v1 logs only
+encoding error of a handler result and an overflow. A namespace name that the client chose
+is cut to 256 bytes in a record. So do five triggers new in v2: a queued message that the
+transport refuses, a CONNECT to an unknown namespace, for which v1 logs only
 `socketio: connect without handler`, an unknown event without `OnRaw`, which v1 dropped
 silently when the socket had no per-socket middleware (`Conn.Use`), a `Data` value that
 cannot be encoded, and the `Data` of a `ConnectError` that is left out.
