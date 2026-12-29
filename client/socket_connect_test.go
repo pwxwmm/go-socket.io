@@ -221,7 +221,6 @@ func TestSocketConnectBetweenReconnectionAttempts(t *testing.T) {
 		})
 		reconnects := make(chan int, 1)
 		p.cl.OnReconnect(func(n int) { reconnects <- n })
-		t.Cleanup(func() { _ = p.cl.Close() }) // before next closes
 		t.Cleanup(unblock)
 		close(p.fc.peerGone)
 		require.Equal(t, 1, recv(t, attempting, "first reconnection attempt"))
@@ -664,12 +663,15 @@ func TestSocketConnectBeforeReconnectionStarts(t *testing.T) {
 		default:
 		}
 	})
-	t.Cleanup(func() { _ = p.cl.Close() }) // before next closes
 	joined := make(chan string, 1)
 	// The root's OnDisconnect runs before the connection's recovery starts.
+	// It also runs when cleanup closes the Client, which must not be opened again.
+	var once sync.Once
 	p.root.OnDisconnect(func(Conn, string) {
-		err := p.chat.Connect()
-		joined <- fmt.Sprintf("err %v, dials %d", err, dials.Load())
+		once.Do(func() {
+			err := p.chat.Connect()
+			joined <- fmt.Sprintf("err %v, dials %d", err, dials.Load())
+		})
 	})
 	close(p.fc.peerGone)
 	require.Equal(t, "err <nil>, dials 0", recv(t, joined, "Connect"))
@@ -931,12 +933,15 @@ func TestSocketConnectAfterConnectionEndedWithoutReconnection(t *testing.T) {
 		dials.Add(1)
 		return next, nil
 	}
-	t.Cleanup(func() { _ = p.cl.Close() }) // before next closes
 	joined := make(chan string, 1)
 	// The root's OnDisconnect runs before the end of the connection is handled.
+	// It also runs when cleanup closes the Client, which must not be opened again.
+	var once sync.Once
 	p.root.OnDisconnect(func(Conn, string) {
-		err := p.chat.Connect()
-		joined <- fmt.Sprintf("err %v, dials %d", err, dials.Load())
+		once.Do(func() {
+			err := p.chat.Connect()
+			joined <- fmt.Sprintf("err %v, dials %d", err, dials.Load())
+		})
 	})
 	close(p.fc.peerGone)
 	require.Equal(t, "err <nil>, dials 1", recv(t, joined, "Connect"))
@@ -1015,7 +1020,6 @@ func TestClientConnectLeavesClosedNamespacesClosed(t *testing.T) {
 		var once sync.Once
 		unblock := func() { once.Do(func() { close(release) }) }
 		t.Cleanup(unblock)
-		t.Cleanup(func() { _ = p.cl.Close() }) // before next closes
 		p.cl.state.testHookJoinWaits = func() { waits <- struct{}{} }
 		close(p.fc.peerGone)
 		recv(t, entered, "reconnection dial")
@@ -1071,7 +1075,6 @@ func TestClientConnectDialReopensClosedNamespaces(t *testing.T) {
 			}
 			attempts := make(chan int, 4)
 			p.cl.OnReconnectAttempt(func(n int) { attempts <- n })
-			t.Cleanup(func() { _ = p.cl.Close() }) // before next closes
 			close(p.fc.peerGone)
 			// connectionEnded records the end of a connection in the critical
 			// section in which it starts that connection's reconnection run.
