@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -53,36 +54,38 @@ func TestServerBadMethod(t *testing.T) {
 	assert.Equal(t, "abc", got[0]["sid"])
 }
 
-// TestServerFlushLevels checks the level of the record that a failed poll leaves: WARN
-// for the failure that ends the payload, DEBUG once the payload has failed with that
-// error or the connection was closed.
+// TestServerFlushLevels checks the record that a failed poll leaves: reason "flush", at WARN
+// for an overlapping poll and for the first report of a passed write deadline and at DEBUG
+// for its repeats; reason "unknown sid" at DEBUG once the connection has ended.
 func TestServerFlushLevels(t *testing.T) {
-	poll := func(conn *serverConn) {
+	poll := func(conn *serverConn, status int) {
 		w := httptest.NewRecorder()
 		conn.ServeHTTP(w, pollRequest(http.MethodGet))
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, status, w.Code)
 	}
+	const failed, refused = http.StatusInternalServerError, http.StatusBadRequest
 	expired := func(conn *serverConn) {
 		require.NoError(t, conn.SetWriteDeadline(time.Now().Add(-time.Second)))
 	}
 	levels := func(rec *logtest.Recorder) (out []string) {
 		for _, m := range rec.Find(rejected) {
-			assert.Equal(t, "flush", m["reason"])
 			assert.Equal(t, "abc", m["sid"])
-			assert.NotEmpty(t, m["err"])
-			out = append(out, m["level"])
+			if m["reason"] == "flush" {
+				assert.NotEmpty(t, m["err"])
+			}
+			out = append(out, m["reason"]+" "+m["level"])
 		}
 		return out
 	}
-	warn, debug := slog.LevelWarn.String(), slog.LevelDebug.String()
+	warn, debug, unknown := "flush "+slog.LevelWarn.String(), "flush "+slog.LevelDebug.String(), "unknown sid "+slog.LevelDebug.String()
 
 	t.Run("failure then repeat", func(t *testing.T) {
 		rec := logtest.NewRecorder()
 		logtest.SetDefault(t, rec)
 		conn := handshakeConn()
 		expired(conn)
-		poll(conn)
-		poll(conn)
+		poll(conn, failed)
+		poll(conn, failed)
 		assert.Equal(t, []string{warn, debug}, levels(rec))
 	})
 
@@ -91,8 +94,8 @@ func TestServerFlushLevels(t *testing.T) {
 		logtest.SetDefault(t, rec)
 		conn := handshakeConn()
 		require.NoError(t, conn.Close())
-		poll(conn)
-		assert.Equal(t, []string{debug}, levels(rec))
+		poll(conn, refused)
+		assert.Equal(t, []string{unknown}, levels(rec))
 	})
 
 	t.Run("failed then closed", func(t *testing.T) {
@@ -100,14 +103,28 @@ func TestServerFlushLevels(t *testing.T) {
 		logtest.SetDefault(t, rec)
 		conn := handshakeConn()
 		expired(conn)
-		poll(conn)
+		poll(conn, failed)
 		require.NoError(t, conn.Close())
-		poll(conn)
-		assert.Equal(t, []string{warn, debug}, levels(rec))
+		poll(conn, refused)
+		assert.Equal(t, []string{warn, unknown}, levels(rec))
 	})
 
-	// The overlap fails one poll only; the timeout ends the payload, and only its repeat is DEBUG.
-	t.Run("overlap then failure", func(t *testing.T) {
+	t.Run("failure of an accepted packet", func(t *testing.T) {
+		rec := logtest.NewRecorder()
+		logtest.SetDefault(t, rec)
+		conn := handshakeConn()
+		done := make(chan struct{})
+		go func() { defer close(done); poll(conn, failed) }()
+		w, err := conn.NextWriter(frame.String, packet.MESSAGE) // returns once that poll waits
+		require.NoError(t, err)
+		expired(conn)
+		require.ErrorIs(t, w.Close(), os.ErrDeadlineExceeded)
+		<-done
+		assert.Equal(t, []string{warn}, levels(rec))
+	})
+
+	// The overlap ends the connection; the waiting poll gets its last packet and no record.
+	t.Run("overlap", func(t *testing.T) {
 		rec := logtest.NewRecorder()
 		logtest.SetDefault(t, rec)
 		conn := handshakeConn()
@@ -115,44 +132,13 @@ func TestServerFlushLevels(t *testing.T) {
 		go func() { defer close(done); conn.ServeHTTP(httptest.NewRecorder(), pollRequest(http.MethodGet)) }()
 		w, err := conn.NextWriter(frame.String, packet.MESSAGE) // returns once that poll waits
 		require.NoError(t, err)
-		poll(conn)
-		require.NoError(t, w.Close())
+		poll(conn, refused)
+		require.ErrorContains(t, w.Close(), "overlap from client")
 		<-done
-		expired(conn)
-		poll(conn)
-		poll(conn)
-		assert.Equal(t, []string{warn, warn, debug}, levels(rec))
+		poll(conn, refused)
+		assert.Equal(t, []string{warn, unknown}, levels(rec))
 	})
 
-	// A poll that fails alone while a stored failure waits for its first report is WARN
-	// and leaves that report WARN: here an overlapping poll arrives after a write timeout
-	// ended the payload and before a poll reported it.
-	t.Run("stored failure then overlap", func(t *testing.T) {
-		rec := logtest.NewRecorder()
-		logtest.SetDefault(t, rec)
-		conn := handshakeConn()
-		t.Cleanup(func() { _ = conn.Close() })
-		first := make(chan struct{})
-		go func() { defer close(first); poll(conn) }()
-		w, err := conn.NextWriter(frame.String, packet.MESSAGE) // returns once that poll waits
-		require.NoError(t, err)
-		expired(conn)
-		_, err = conn.NextWriter(frame.String, packet.MESSAGE)
-		require.ErrorContains(t, err, "timeout", "the write timeout ends the payload")
-		// This poll overlaps the first one; closing w then wakes the first poll,
-		// which reports the timeout.
-		poll(conn)
-		go func() { _ = w.Close() }()
-		<-first
-		poll(conn)
-		assert.Equal(t, []string{warn, warn, debug}, levels(rec))
-		errs := rec.Find(rejected)
-		assert.Contains(t, errs[0]["err"], "overlap")
-		assert.Contains(t, errs[1]["err"], "timeout")
-		assert.Contains(t, errs[2]["err"], "timeout")
-	})
-
-	// No poll has reported the read failure; only the close makes the poll DEBUG.
 	t.Run("read failure then closed", func(t *testing.T) {
 		rec := logtest.NewRecorder()
 		logtest.SetDefault(t, rec)
@@ -160,7 +146,7 @@ func TestServerFlushLevels(t *testing.T) {
 		require.NoError(t, conn.SetReadDeadline(time.Now().Add(-time.Second)))
 		require.Error(t, conn.FeedIn(strings.NewReader("4hello")))
 		require.NoError(t, conn.Close())
-		poll(conn)
-		assert.Equal(t, []string{debug}, levels(rec))
+		poll(conn, refused)
+		assert.Equal(t, []string{unknown}, levels(rec))
 	})
 }

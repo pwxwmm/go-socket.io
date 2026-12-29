@@ -71,16 +71,38 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   next poll is not a write and `WriteTimeout` does not bound it; the Go polling client's
   requests stay bounded by its `http.Client`. An expired write of a websocket message or
   frame or of a poll response closes the session with reason `transport error`, also when
-  a `PING` and other writers are queued behind it. An expired write of the `ok` of a POST
-  is only logged, and the session continues.
+  a `PING` and other writers are queued behind it. An expired write of the `ok` of a POST, or
+  of a poll response that holds only `NOOP`, does not end the session.
   The Node server has no write timeout.
-- Overlapping polls: one GET waits for packets at a time, and a GET that arrives while
-  another one waits is answered with HTTP 500 (`write: overlap`), which fails that
-  request only; the Node server answers it with HTTP 400 and closes the session. The wait
+- Overlapping polls: one GET waits for packets at a time. A GET that arrives while
+  another one waits is answered with HTTP 400 and closes the session with reason
+  `transport error` (`overlap from client`), as on the Node server; the body has code 3, where
+  that of the Node server is empty. The wait
   ends when the body is handed to the response, so the next GET of a client that has read
   the whole body is admitted even when the handler of the previous GET has not returned
   yet. The Node server likewise releases its poll request when it hands the body to the
   response.
+- End of a polling session, as on the Node server: a poll that waits when the session ends is
+  answered with HTTP 200 and one last packet, `NOOP` when the client sent `CLOSE` and `CLOSE`
+  otherwise (a close by the application, a ping timeout, a malformed POST, an overlapping
+  poll). When a deadline set through `SetWriteDeadline` has passed, that poll gets HTTP 500
+  instead. A later poll or POST gets HTTP 400 with code 1. A client that cancels its waiting
+  poll ends the session with reason `transport error` (`poll connection closed prematurely`),
+  as does any other cancellation of the request context. A POST received in full before such a
+  failure is still delivered, also during an upgrade, unless the session closes before the
+  application has read it (the next `PING` closes it); the POST then gets HTTP 400. When the
+  deadline of the request context passes, a waiting poll is answered with `NOOP` and the session
+  goes on; a middleware that answers the request itself at that deadline, such as
+  `http.TimeoutHandler`, sends its own answer instead. A close
+  by the application while no poll waits is not announced: the next poll gets code 1, where
+  the Node server keeps the session for up to 30 s to answer that poll with `CLOSE`. During an
+  upgrade, from the answer to the probe, a cancelled poll does not end the session unless a
+  message was being sent on it: `UPGRADE` arrives on another connection, and the server can
+  read it after the cancellation. The Node server ends the session in that order.
+- Batching: a poll response carries the packets of all writers that wait for it, in the order
+  they started to wait. A writer's `Close` returns once the response is written, so one
+  goroutine that writes packets one after another sends one packet per poll. The Node server
+  sends every queued packet.
 - Polling payload: packets are
   separated by the record separator `0x1e`; binary packets are base64 behind a `b`
   prefix; every body is `text/plain; charset=UTF-8`, and a POST of `application/octet-stream`
@@ -159,6 +181,9 @@ server->>server: close old conn
   closed and the session stays on polling, which was never paused. If the
   session closes during the upgrade (for example on a ping timeout), the session ends with
   both its polling connection and the websocket connection closed, and it is not switched.
+  `UPGRADE` does not switch a session whose polling connection has failed, for example through
+  an overlapping poll: the websocket connection is closed, and the application reads what was
+  received in full, then the failure.
 
   A session upgrades at most once. The server reserves the upgrade before the websocket
   transport hijacks the request, and returns the reservation when the upgrade does not switch
@@ -182,9 +207,9 @@ server->>server: close old conn
   | Code | Message | Status | Cause |
   | --- | --- | --- | --- |
   | 0 | `Transport unknown` | 400 | `transport` is not one of `Options.Transports` |
-  | 1 | `Session ID unknown` | 400 | no session has the `sid`, or the session is closed but still registered and the request is one it would not serve: a websocket request, or a request on another transport than the session's (the Node server deletes a closed client) |
+  | 1 | `Session ID unknown` | 400 | no session has the `sid`, or the session is closed but still registered and the request is a poll, a POST or a websocket request (the Node server deletes a closed client) |
   | 2 | `Bad handshake method` | 400 | a handshake (no `sid`) that is neither GET nor an OPTIONS preflight |
-  | 3 | `Bad request` | 400 | for an open session, a transport change it cannot make or a websocket request while it is upgrading or already on websocket; a failed session start; a polling request that is not GET, POST or OPTIONS |
+  | 3 | `Bad request` | 400 | for an open session, a poll while another one waits, a transport change it cannot make or a websocket request while it is upgrading or already on websocket; a failed session start; a polling request that is not GET, POST or OPTIONS |
   | 4 | `Forbidden` | 403 | `Options.RequestChecker` returned an error |
   | 5 | `Unsupported protocol version` | 400 | `EIO` is missing or not `4` |
 
@@ -193,17 +218,22 @@ server->>server: close old conn
   the WebSocket transport's rejection of a request that is not an upgrade (HTTP 405 from
   `gobwas/ws`, below) and is logged with `reason="accept"`.
   A failed transport accept (HTTP 502), a writer without `http.Hijacker` (HTTP 501), a
-  rejected polling POST (HTTP 400 or 413, above) and a failed poll (HTTP 500) are plain text.
+  rejected polling POST (HTTP 400 or 413, above) and a poll whose write deadline has passed
+  (HTTP 500) are plain text.
   So are the WebSocket transport's own handshake answers: HTTP 403 when `CheckOrigin` refuses
   the origin, and the answer `gobwas/ws` writes when it rejects the upgrade request, with its
   own status (for example 400 for a missing or malformed upgrade header, 405 for a method
   other than GET).
   The server logs each of its rejections, the 501 and 502 included, as
   `engineio: request rejected` with a `reason`. The polling transport logs the same record
-  through `logger.Log` for a failed poll, `reason="flush"`, at DEBUG when the connection has
-  closed or an earlier poll already reported the failure that ended the payload and at WARN
-  otherwise (the first report of that failure, or a failure of one poll such as an
-  overlapping poll), and for an invalid method, `reason="bad method"`.
+  through `logger.Log`: `reason="flush"` for an overlapping poll, at WARN, and for a poll whose
+  write deadline has passed, at WARN, or at DEBUG when the connection was closed or an earlier
+  poll already reported that deadline; `reason="unknown sid"`, at DEBUG, for a poll or POST to a
+  connection that has ended; `reason="bad method"` for an invalid method.
+
+  The official Engine.IO v4 test suite runs against the server in CI; what the harness
+  changes is in
+  [its README](../v2/internal/conformance/testdata/engine.io/README.md).
 
 ## Implemented in `v2/`: Socket.IO protocol v5 wire codec
 

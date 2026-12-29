@@ -1,0 +1,32 @@
+# Engine.IO v4 protocol test suite
+
+`test-suite.js` is the official suite, unmodified, from
+[`docs/engine.io-protocol/v4-test-suite`](https://github.com/socketio/socket.io/tree/867e75255e9fcc3b6a4626aeef80bb9c50ed17ae/docs/engine.io-protocol/v4-test-suite)
+of `socketio/socket.io` at commit `867e752` (MIT, see `LICENSE`; SHA-256
+`3f4b32add9837659dcf48af0bb5b8b203b636784d856134046d85f391b15bc88`). The copy in
+`socketio/engine.io-protocol` is older. `TestEngineIOProtocol` runs it against an echo server
+on `engineio.Server`, from `v2/`:
+
+```sh
+make conformance-deps conformance
+```
+
+`node-imports.js`, `reporter.cjs` and `package.json` are ours. They differ from the official ones as follows:
+
+- The suite addresses `localhost:3000`; requests go to `ENGINE_IO_HOST`, a free port.
+- A refused WebSocket handshake does not throw when the test has no `error` listener, as in a
+  browser; any other error does. The Go server refuses a second WebSocket of an upgraded session with HTTP 400,
+  where the Node server completes the handshake and closes the connection.
+- The `CLOSE` that the suite sends together with a poll, on another TCP connection, leaves
+  5 ms later: the test expects the poll to arrive first.
+- Two tests may run up to six times, because their outcome depends on time or order the
+  server does not control: a poll within a millisecond or two of the ping timeout, and a
+  poll on another TCP connection just after the `UPGRADE`. The output has a `retry` line with
+  the error of each failed attempt. Every other test runs once.
+- The echo server writes each message from a goroutine of its own and gives it 5 ms to start
+  waiting for a poll before the next one. Writers that wait together share a poll response,
+  which the tests with several packets expect; one writer sends one packet per poll.
+- mocha is 11.7.5: the official mocha 9 does not start on Node 26. The versions are exact.
+
+To update, replace `test-suite.js`, this commit and hash, and the number of tests in
+`engineio_test.go`, which fails when the suite reports another number.

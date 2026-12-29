@@ -226,9 +226,8 @@ peer against the WebSocket transport when its dependencies are installed.
   server does, not at `3probe` (done in PR D1, with the upgrade note of
   [V2_PROTOCOL.md](V2_PROTOCOL.md#implemented-engineio-protocol-v4)). `engineio/client`: the client uses `pingInterval+pingTimeout` to detect a missing server ping, and
   `dialer.go` sends `EIO=4` instead of the fixed `EIO=3`. `engineio/server.go`: `EIO` check, JSON errors.
-  The polling GET 500 and invalid-method 400 answers, unlogged in v1, log
-  `engineio: request rejected` with reasons `flush` and `bad method`; `flush` logs
-  DEBUG when the session or its payload has already closed or failed, WARN otherwise.
+  The polling transport logs its rejections, unlogged in v1, as `engineio: request rejected`
+  with reasons `flush`, `unknown sid` and `bad method`; V2_PROTOCOL has the cases and levels.
   `docs/OBSERVABILITY.md` (2.4) owns the full v2 `reason` list.
 - `engineio/transport/websocket` rewritten on `gobwas/ws`: `ws.UpgradeHTTP` hijacks the
   connection (HTTP/1.1 only); frames read with `wsutil.Reader` and written with
@@ -243,7 +242,13 @@ peer against the WebSocket transport when its dependencies are installed.
   `socketio.Server` assert `var _ http.Handler`; a wrapped `ResponseWriter` without
   `http.Hijacker` is answered with HTTP 501 and an `engineio: request rejected` line with
   `reason="no hijacker"`, never a panic.
-- CI job runs `socketio/engine.io-protocol/test-suite` (Node) against the Go server.
+- CI job `conformance-v2` runs the official Engine.IO v4 test suite (Node) against the Go
+  server: `test-suite.js` unmodified, at a pinned commit of `socketio/socket.io`, where it is
+  maintained now; all 25 tests must pass and none may be skipped. The harness and what it
+  changes are in `internal/conformance/testdata/engine.io/README.md`. The polling server ends
+  sessions as the suite and the Node server do: a poll that waits when the session ends gets
+  a last `NOOP` or `CLOSE`, a later request code 1, and an overlapping or cancelled poll ends
+  the session (V2_PROTOCOL).
 - `BenchmarkIdleConnections` (10k websocket connections, RSS and goroutines) recorded
   in `CHANGELOG.md` before and after the swap (both recorded there, with the commands, from
   `engineio/idle_bench_test.go`).
@@ -1601,7 +1606,7 @@ its anchors. Besides the two items above it covers:
 The PR that creates `docs/MIGRATION.md` adds its row to the documentation table of
 `CLAUDE.md`.
 
-DoD: both official suites (`engine.io-protocol/test-suite`,
+DoD: both official suites (`docs/engine.io-protocol/v4-test-suite` of `socketio/socket.io`,
 `socket.io-protocol/test-suite`) pass in CI against the Go server; a CI Node script with
 real `socket.io-client@4` covers connect, namespace with auth, ack both ways, binary,
 disconnect, reconnect after a server restart through `Shutdown`; parser and payload unit tests cover every

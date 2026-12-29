@@ -3,6 +3,7 @@ package polling
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -13,10 +14,16 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/internal"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 	"github.com/sshaplygin/go-socket.io/v2/logger"
 )
+
+// errPollOverlap ends the session of a client that polls while another poll waits. The
+// text is that of the Node server.
+var errPollOverlap = errors.New("overlap from client")
 
 type serverConn struct {
 	*payload.Payload
@@ -27,6 +34,7 @@ type serverConn struct {
 	writeDeadline atomic.Int64
 
 	closed       atomic.Bool // Close was called: the session or the server ended it
+	peerClosed   atomic.Bool // NextReader returned the CLOSE of the client
 	reported     atomic.Bool // a poll answered the failure that ended the payload with a 500
 	remoteHeader http.Header
 	localAddr    Addr
@@ -54,11 +62,20 @@ func newServerConn(t *Transport, r *http.Request) *serverConn {
 	}
 }
 
-// Close closes the payload and records that the connection was closed, which
-// lowers the log level of the polls that fail afterwards.
+// Close closes the payload and records that the connection was closed, which lowers the
+// log level of a waiting poll that fails because its write deadline has passed.
 func (c *serverConn) Close() error {
 	c.closed.Store(true)
 	return c.Payload.Close()
+}
+
+// NextReader returns the next packet and records a CLOSE of the client.
+func (c *serverConn) NextReader() (frame.Type, packet.Type, io.ReadCloser, error) {
+	ft, pt, r, err := c.Payload.NextReader()
+	if err == nil && pt == packet.CLOSE {
+		c.peerClosed.Store(true)
+	}
+	return ft, pt, r, err
 }
 
 func (c *serverConn) URL() url.URL {
@@ -182,6 +199,15 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 }
 
 func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// The session has ended but is still registered: the answer is that of an unknown sid,
+	// as on the Node server, which deletes a closed client.
+	if (r.Method == http.MethodGet || r.Method == http.MethodPost) && c.Payload.Closed() {
+		c.SetHeaders(w, r)
+		c.rejected(r, "unknown sid", slog.LevelDebug, nil)
+		internal.WriteError(w, http.StatusBadRequest, internal.CodeUnknownSID)
+		return
+	}
+
 	switch r.Method {
 	case http.MethodOptions:
 		c.SetHeaders(w, r)
@@ -192,19 +218,7 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodGet:
 		c.SetHeaders(w, r)
-		w.Header().Set("Content-Type", contentType)
-
-		// FlushOut has returned, so the session writer no longer uses w. If it had
-		// already started the response, a second one would corrupt it.
-		pw := &progressWriter{w: w, c: c}
-		if err := c.Payload.FlushOut(pw); err != nil {
-			if pw.wrote {
-				logger.Log.Debug("engineio: poll response failed after it was started", "err", err)
-				return
-			}
-			c.rejected(r, "flush", c.flushLevel(err), err)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-		}
+		c.servePoll(w, r)
 
 	case http.MethodPost:
 		c.SetHeaders(w, r)
@@ -246,23 +260,54 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// flushLevel is the level at which a poll that failed with err is logged: DEBUG when
-// the connection was closed or an earlier poll already reported the failure that
-// ended the payload, WARN for the first report of that failure and for a failure of
-// this poll only, such as an overlapping poll.
-func (c *serverConn) flushLevel(err error) slog.Level {
-	// A payload ends with io.EOF only through Close, which sets closed first.
-	if c.closed.Load() {
-		return slog.LevelDebug
+// servePoll answers a poll with the packets of the session. A poll that waits when the
+// session ends is answered with a last packet: NOOP when the client sent CLOSE, CLOSE
+// otherwise; a client that has gone does not receive it. An overlapping poll and a cancelled
+// poll end the session.
+func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", contentType)
+
+	// FlushOutContext has returned, so the session writer no longer uses w. If it had
+	// already started the response, a second one would corrupt it.
+	pw := &progressWriter{w: w, c: c}
+	err := c.Payload.FlushOutContext(r.Context(), pw)
+	switch {
+	case err == nil:
+
+	case pw.wrote:
+		logger.Log.Debug("engineio: poll response failed after it was started", "err", err)
+
+	case errors.Is(err, payload.ErrOverlap):
+		c.rejected(r, "flush", slog.LevelWarn, err)
+		_ = c.Payload.Fail("write", errPollOverlap)
+		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
+
+	case c.Payload.Closed() && !c.writeExpired():
+		last := packet.CLOSE
+		if c.peerClosed.Load() {
+			last = packet.NOOP
+		}
+		if _, err := pw.Write([]byte{last.StringByte()}); err != nil {
+			logger.Log.Debug("engineio: last poll response failed", "err", err)
+		}
+
+	default:
+		c.rejected(r, "flush", c.flushLevel(), err)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
-	// Store with a nil error stores nothing: it returns the failure that ended the
-	// payload, or nil.
-	ended := c.Payload.Store("", nil)
-	if ended == nil || !errors.Is(err, ended) {
-		return slog.LevelWarn // this poll failed alone
-	}
-	if c.reported.CompareAndSwap(false, true) {
-		return slog.LevelWarn // the first report of the failure that ended the payload
+}
+
+// writeExpired reports whether the deadline of SetWriteDeadline has passed.
+func (c *serverConn) writeExpired() bool {
+	n := c.writeDeadline.Load()
+	return n != 0 && n <= time.Now().UnixNano()
+}
+
+// flushLevel is the level at which a poll whose write deadline has passed is logged: WARN
+// for the first one, DEBUG when an earlier poll has reported it or the connection was closed.
+func (c *serverConn) flushLevel() slog.Level {
+	if !c.closed.Load() && c.reported.CompareAndSwap(false, true) {
+		return slog.LevelWarn
 	}
 	return slog.LevelDebug
 }

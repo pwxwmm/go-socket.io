@@ -96,6 +96,11 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `_experiments/sio5-codec` module, which this change deletes together with its tests,
   fuzz targets and Node oracle (now `parser/testdata/oracle`, pinned to
   `socket.io-parser` 4.2.7). Nothing in the root package calls it yet.
+- The official Engine.IO v4 test suite (25 tests, `socketio/socket.io` at `867e752`) runs
+  against `engineio.Server` in CI (roadmap 2.1): `make conformance-deps conformance`.
+- `payload.Payload.FlushOutContext`, a `FlushOut` that fails the payload when its context is
+  cancelled and ends with a `NOOP` when the deadline of its context passes; `Payload.Fail`,
+  `Payload.SetUpgrading`, `Payload.Closed` and `ErrOverlap`.
 - `engineio.BenchmarkIdleConnections` (`engineio/idle_bench_test.go`): opens N idle
   websocket sessions against an `engineio.Server` running in a subprocess and reports the
   server's RSS and goroutines. N is 200 by default and `IDLE_CONNS=10000` selects the
@@ -150,6 +155,20 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   released, and the transport keeps no read buffer of its own (`ReadBufferSize` unset reads
   the socket directly). One machine, advisory, not a performance claim; the benchmark does not
   measure throughput, and a run is shorter than the ping interval.
+
+  FINAL figures of roadmap 2.1, with the Engine.IO v4 handshake, the server heartbeat and
+  `WriteTimeout`: the library code of `463ca46` (`gobwas/ws` v1.5.0; the later changes of this
+  stage touch only polling and the upgrade, which the benchmark does not use), same machine
+  and command, macOS 26.7.3 (Darwin 25.6.0), Go 1.26.0, load average 2.0-3.7. Three runs gave
+  server RSS after 10000 sessions of 115.7, 116.1 and 118.4 MiB (13.5-13.7 MiB before the
+  first session; 10709, 10740 and 10984 B per session), 10006 server goroutines (6 before,
+  1.00 per session) and a connect phase of 441, 464 and 457 ms (44.1, 46.4 and 45.7 us per
+  session). The default (N=200) with `-benchmem -count=5` gave 19.6-20.1 MiB RSS (30228-34652
+  B per session), 206 goroutines (1.00 per session) and 1.25-1.28 s per run. Against the
+  BEFORE runs, which used an older Go and macOS, that is 2.4 to 2.5 times less RSS and half
+  the goroutines. The AFTER runs also used the older Go and macOS, under a higher load, so a
+  difference of a few MiB between AFTER and FINAL is not attributable to v4. The limits named
+  above hold here too: one machine, advisory, no throughput and no heartbeat cost.
 
 ### Changed
 
@@ -220,10 +239,10 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   session start or an invalid polling method 3, and a `RequestChecker` error 4 with HTTP 403
   instead of 502 with the error text. A failed transport accept (502) and a writer without
   `http.Hijacker` (501) stay plain text. New `engineio: request rejected` records:
-  `reason="bad eio"` and `"bad handshake method"` from the server; `"flush"` for a poll
-  answered with HTTP 500 (DEBUG once the connection has closed or an earlier poll reported
-  the failure that ended the payload, WARN otherwise) and `"bad method"` from the polling
-  transport, through `logger.Log`. An OPTIONS request without `sid` is answered as a CORS
+  `reason="bad eio"` and `"bad handshake method"` from the server; `"flush"` for an
+  overlapping poll (WARN) and for one whose write deadline has passed (WARN, or DEBUG once the
+  connection was closed or an earlier poll reported that deadline) and `"bad method"` from the
+  polling transport, through `logger.Log`. An OPTIONS request without `sid` is answered as a CORS
   preflight and opens no session; before, it created a session and called `ConnInitor`.
 - `engineio` runs the Engine.IO v4 heartbeat and upgrade (stage 2.1), as the Node server and
   client do. The server sends `PING` `pingInterval` after the handshake and after each `PONG`
@@ -256,8 +275,15 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `engineio: request rejected` record with `reason="unknown sid"` (DEBUG), as the Node server,
   which deletes a closed client, answers. Before, a websocket request got 101 and the
   connection was closed, and a polling request for a session closed on websocket got code 3
-  with `reason="bad upgrade"`. A polling request for a session closed on polling still
-  reaches that session's polling connection.
+  with `reason="bad upgrade"`.
+- The end of a polling session follows the Node server (roadmap 2.1). A poll that waits when
+  the session ends is answered with HTTP 200 and `NOOP` when the client sent `CLOSE`, or
+  `CLOSE` otherwise; before, with HTTP 500, which a client reports as a transport error. A
+  later poll or POST gets HTTP 400 with code 1 and one `reason="unknown sid"` record (DEBUG);
+  before, a poll got HTTP 500 and a POST a plain-text 400. The writers that the ended poll had
+  accepted fail with the error that ended the connection, not with `writer detached`.
+- An overlapping poll is answered with HTTP 400 and code 3 and closes the session with reason
+  `transport error`; before, it got HTTP 500 and the session continued.
 - The probe and `UPGRADE` of an upgrade must arrive within `Options.UpgradeTimeout`, 10 s by
   default, of the accept of the websocket connection; the window was `pingTimeout`, 60 s by
   default. On expiry the websocket connection is closed and the session stays on polling.
@@ -280,19 +306,19 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `unsupported protocol scheme "ws"`.
 - Server writes are bounded by `WriteTimeout`, 10 s by default: a websocket message, the pong
   or close frame that answers the peer's, the 101 response and a polling response body.
-  Before, a peer that stopped reading held a write until the heartbeat deadline
-  (`pingInterval + pingTimeout`, 80 s by default), and a polling response body had no
-  deadline. An expired write of a websocket message or frame, or of a poll response, closes
-  the session with reason `transport error`; an expired write of the `ok` that answers a
-  POST is only logged, and the session continues. A shorter `http.Server.WriteTimeout`
-  still bounds polling responses: the transport never extends the deadline net/http sets.
+  Before, a peer that stopped reading held a write until the heartbeat deadline (`pingInterval
+  + pingTimeout`, 80 s by default), and a polling response body had no deadline. An expired
+  write of a websocket message or frame, or of a poll response, closes the session with reason
+  `transport error`; an expired write of the `ok` that answers a POST is only logged, and the
+  session continues. A failed write of a poll response that holds only `NOOP` does not end the
+  session either. A shorter `http.Server.WriteTimeout` still bounds polling responses: the
+  transport never extends the deadline net/http sets.
 - A polling response body is sent with its `Content-Length` and flushed by the handler, so
   that its whole write falls inside the bound; before, a body over 2 KiB was sent with
   chunked transfer encoding over HTTP/1.1.
-- A poll overlaps another one, and is answered with HTTP 500, only while that one waits for
-  packets. The next GET is admitted from the moment the body of the previous one is handed
-  to the response; before, it was refused until the write call of the previous body had
-  returned.
+- A poll overlaps another one only while that one waits for packets. The next GET is admitted
+  from the moment the body of the previous one is handed to the response; before, it was
+  refused until the write call of the previous body had returned.
 - The Go websocket client bounds each message write, and each pong or close frame it
   answers with, by `websocket.Transport.WriteTimeout`, 10 s by default; before, its writes
   had no deadline.
@@ -327,6 +353,16 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- A client that cancels its waiting poll, other than during an upgrade, ends the session with
+  reason `transport error`, as on the Node server. Before, the server kept the abandoned poll:
+  it took the next packet, which was lost, and every later poll of the client was refused as
+  overlapping.
+- A waiting poll whose request context reaches its deadline is answered with `NOOP`, and the
+  session goes on; before, the poll kept waiting.
+- A POST received in full is delivered when a failure of the connection ends the session
+  before the application has read it, unless the session is closed first. A POST whose session
+  is closed while its packets are being read is answered at once; before, its handler waited
+  for the read deadline.
 - `engineio/transport/websocket`: a close frame that arrives between the fragments of a data
   message and announces a payload, when the input ends before the first byte of that payload,
   fails the read with an error that matches `io.ErrUnexpectedEOF`; later reads fail too, and

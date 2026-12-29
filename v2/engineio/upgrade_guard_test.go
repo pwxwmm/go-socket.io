@@ -1,6 +1,7 @@
 package engineio_test
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net"
@@ -447,4 +448,129 @@ func TestUpgradeTimeoutNegative(t *testing.T) {
 	ws, err := f.dial(t, conn.ID(), nil)
 	require.NoError(t, err)
 	upgradeTo(t, ws, conn)
+}
+
+// request sends a polling request for the session sid and delivers its status, or 0 when it
+// fails.
+func (f *guardFixture) request(ctx context.Context, method, sid, body string) <-chan int {
+	status := make(chan int, 1)
+	go func() {
+		defer close(status)
+		req, err := http.NewRequestWithContext(ctx, method, f.url+"/?EIO=4&transport=polling&sid="+sid, strings.NewReader(body))
+		if err != nil {
+			return
+		}
+		req.Header.Set("Content-Type", "text/plain; charset=UTF-8")
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			status <- resp.StatusCode
+		}
+	}()
+	return status
+}
+
+// TestUpgradeAfterCancelledPoll: a client may drop its idle poll once its probe is answered;
+// the session goes on and moves to the websocket.
+func TestUpgradeAfterCancelledPoll(t *testing.T) {
+	f := newGuardFixture(t, &engineio.Options{})
+	conn := f.openPolling(t)
+	ws, err := f.dial(t, conn.ID(), nil)
+	require.NoError(t, err)
+	sendProbe(t, ws)
+	// The next NOOP follows the one of this poll by 100 ms: the second poll waits.
+	require.Equal(t, http.StatusOK, <-f.request(t.Context(), http.MethodGet, conn.ID(), ""))
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	<-f.request(ctx, http.MethodGet, conn.ID(), "")
+	time.Sleep(30 * time.Millisecond) // the server notices the cancellation
+
+	writePacket(t, ws, packet.UPGRADE, "")
+	require.Eventually(t, func() bool { return conn.(*session.Session).Transport() == "websocket" },
+		5*time.Second, time.Millisecond)
+	writePacket(t, ws, packet.MESSAGE, "hi")
+	_, r, err := conn.NextReader()
+	require.NoError(t, err)
+	data, err := io.ReadAll(r)
+	require.NoError(t, err)
+	require.Equal(t, "hi", string(data))
+	require.NoError(t, r.Close())
+}
+
+// TestCancelledPollAfterFailedUpgrade: once an upgrade has failed, a cancelled poll ends the
+// session again.
+func TestCancelledPollAfterFailedUpgrade(t *testing.T) {
+	f := newGuardFixture(t, &engineio.Options{})
+	conn := f.openPolling(t)
+	ws, err := f.dial(t, conn.ID(), nil)
+	require.NoError(t, err)
+	sendProbe(t, ws)
+	require.NoError(t, ws.Close())
+	require.Eventually(t, func() bool { // the reservation is returned when the upgrade has ended
+		_, err := f.dial(t, conn.ID(), nil)
+		return err == nil
+	}, 5*time.Second, 5*time.Millisecond)
+
+	for status := http.StatusOK; status == http.StatusOK; { // a NOOP of the upgrade may answer first
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+		status = <-f.request(ctx, http.MethodGet, conn.ID(), "")
+		cancel()
+	}
+	_, _, err = conn.NextReader()
+	require.ErrorContains(t, err, "poll connection closed prematurely")
+}
+
+// TestUpgradeAfterPollFailure: an overlapping poll ends the session also when UPGRADE arrives
+// before the application has read all that the client sent: it reads the rest, then the
+// failure, and the session does not move to the websocket.
+func TestUpgradeAfterPollFailure(t *testing.T) {
+	f := newGuardFixture(t, &engineio.Options{})
+	conn := f.openPolling(t)
+	request := func(method, body string) <-chan int { return f.request(t.Context(), method, conn.ID(), body) }
+	post := request(http.MethodPost, "4a\x1e4b")
+	_, busy, err := conn.NextReader() // the application works on "a"
+	require.NoError(t, err)
+
+	ws, err := f.dial(t, conn.ID(), nil)
+	require.NoError(t, err)
+	writer := make(chan io.WriteCloser, 1)
+	go func() {
+		defer close(writer)
+		if w, err := conn.NextWriter(frame.String); err == nil {
+			writer <- w
+		}
+	}()
+	sendProbe(t, ws)
+	var waiting <-chan int
+	var w io.WriteCloser // keeps the poll waiting
+	for w == nil {
+		waiting = request(http.MethodGet, "")
+		select {
+		case w = <-writer:
+			require.NotNil(t, w)
+		case status := <-waiting: // a NOOP of the upgrade answered it first
+			require.Equal(t, http.StatusOK, status)
+		}
+	}
+	require.Equal(t, http.StatusBadRequest, <-request(http.MethodGet, ""))
+	require.Equal(t, http.StatusOK, <-waiting)
+	require.ErrorContains(t, w.Close(), "overlap from client")
+
+	writePacket(t, ws, packet.UPGRADE, "")
+	stays := func() {
+		require.Never(t, func() bool { return conn.(*session.Session).Transport() != "polling" },
+			50*time.Millisecond, 5*time.Millisecond)
+	}
+	stays()
+	require.NoError(t, busy.Close())
+	_, r, err := conn.NextReader()
+	require.NoError(t, err)
+	data, err := io.ReadAll(r)
+	require.NoError(t, err)
+	require.Equal(t, "b", string(data))
+	require.NoError(t, r.Close())
+	require.Equal(t, http.StatusOK, <-post)
+	stays()
+	_, _, err = conn.NextReader()
+	require.ErrorContains(t, err, "overlap from client")
 }

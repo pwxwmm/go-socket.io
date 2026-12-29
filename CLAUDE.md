@@ -74,7 +74,9 @@ gate fails under wasm. `bench-browser` runs `BenchmarkBrowserConnect` of
 and failure checks. Both targets also fail when `--- FAIL` appears anywhere in the output,
 because `go test` exits 0 when a benchmark fails in a repetition after the first.
 For v2, use `make -C v2 <target>`; `graph`, `freeze` and `fixtures` check its API
-contract, and `experiments` validates its standalone modules. The v2 examples
+contract, and `experiments` validates its standalone modules. `conformance` runs the
+official Engine.IO v4 test suite against the v2 server under Node, after `conformance-deps`
+has installed its pinned npm packages. The v2 examples
 are not built by its current `examples` target.
 
 ### Interoperability
@@ -102,7 +104,9 @@ Unix socket; see [_examples/README.md](_examples/README.md).
 Pull requests select affected packages and their reverse dependencies on Linux
 and run the conformance build tag when selected. The classifier also lists the
 packages for `GOOS=js GOARCH=wasm` and with the `browsertest` tag; those listings
-never add a package to the native test jobs. `browser_v1` selects the `test-v1-browser`
+never add a package to the native test jobs. `conformance_v2` selects the `conformance-v2`
+job (`make -C v2 conformance` on Linux, part of `ci-ok`) on a full run and when a change
+reaches `v2/internal/conformance`, which imports `v2/engineio`. `browser_v1` selects the `test-v1-browser`
 job (`make test-browser BROWSER_COUNT=3` on Linux, Go stable, part of `ci-ok`, then
 `make bench-browser`, whose result goes to the job summary with no threshold; a failed
 benchmark step does not fail the job) on a

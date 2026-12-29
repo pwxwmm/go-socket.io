@@ -65,6 +65,12 @@ func (deadlineError) Is(target error) bool { return target == os.ErrDeadlineExce
 
 var errTimeout = deadlineError{}
 
-var errOverlap = errors.New("overlap")
+// ErrOverlap is matched, with errors.Is, by the error of a FeedIn called while another one
+// runs and of a FlushOut called while another one waits for packets.
+var ErrOverlap = errors.New("overlap")
+
+// errPollCancelled fails the payload when the request of a waiting poll is cancelled. The text is
+// that of the Node server.
+var errPollCancelled = errors.New("poll connection closed prematurely")
 
 var errDetached = errors.New("writer detached")

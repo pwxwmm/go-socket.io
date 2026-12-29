@@ -26,6 +26,13 @@ type Pauser interface {
 	Resume()
 }
 
+// upgrader is a connection that is told while an upgrade is replacing it, and that can fail
+// in the meantime.
+type upgrader interface {
+	SetUpgrading(on bool)
+	Closed() bool
+}
+
 type Session struct {
 	conn      transport.Conn
 	params    transport.ConnParameters
@@ -558,6 +565,15 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 	}
 	// Wait to close the reader until after data is read and echoed in the reply.
 
+	// The client may drop its poll once it has the answer to its probe.
+	s.upgradeLocker.RLock()
+	old := s.conn
+	s.upgradeLocker.RUnlock()
+	if u, ok := old.(upgrader); ok {
+		u.SetUpgrading(true)
+		defer u.SetUpgrading(false)
+	}
+
 	// Sent a pong in reply.
 	w, err := conn.NextWriter(ft, packet.PONG)
 	if err != nil {
@@ -603,10 +619,6 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 
 	// Only a connection that can be paused, polling, is upgraded from. It keeps
 	// serving the session until UPGRADE; the NOOP completes its pending poll.
-	s.upgradeLocker.RLock()
-	old := s.conn
-	s.upgradeLocker.RUnlock()
-
 	p, ok := old.(Pauser)
 	if !ok {
 		// old transport doesn't support upgrading
@@ -647,6 +659,9 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 		return
 	}
 	p.Pause()
+	if u, ok := old.(upgrader); ok && u.Closed() {
+		return // its reader delivers what it has received and ends the session
+	}
 	if !s.switchTransport(t, conn) {
 		return
 	}

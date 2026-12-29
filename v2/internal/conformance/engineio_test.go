@@ -1,0 +1,91 @@
+//go:build conformance
+
+// Package conformance runs the official protocol test suites against the Go server.
+package conformance
+
+import (
+	"context"
+	"io"
+	"net/http/httptest"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sshaplygin/go-socket.io/v2/engineio"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
+)
+
+// engineIOTests is the number of tests of testdata/engine.io/test-suite.js.
+const engineIOTests = "25 passing"
+
+// TestEngineIOProtocol runs the Engine.IO v4 suite of the protocol specification, with the
+// options it expects, against an echo server.
+func TestEngineIOProtocol(t *testing.T) {
+	srv := engineio.NewServer(&engineio.Options{
+		PingInterval: 300 * time.Millisecond,
+		PingTimeout:  200 * time.Millisecond,
+		MaxPayload:   1e6,
+	})
+	go func() {
+		for {
+			conn, err := srv.Accept()
+			if err != nil {
+				return
+			}
+			go echo(srv, conn)
+		}
+	}()
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	defer func() { _ = srv.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "node", "node_modules/mocha/bin/mocha.js",
+		"--require", "./node-imports.js", "--reporter", "./reporter.cjs", "--forbid-only", "--forbid-pending", "test-suite.js")
+	cmd.Dir = "testdata/engine.io"
+	cmd.Env = append(cmd.Environ(), "ENGINE_IO_HOST="+ts.Listener.Addr().String())
+	out, err := cmd.CombinedOutput()
+	t.Logf("%s", out)
+	if err != nil {
+		t.Fatalf("suite failed (npm ci installs its dependencies in %s): %v", cmd.Dir, err)
+	}
+	if !strings.Contains(string(out), engineIOTests) {
+		t.Fatalf("suite did not report %q", engineIOTests)
+	}
+}
+
+// echo returns every message of conn until it ends. The reader does not wait for a write,
+// as engineio.Conn.NextReader requires: on polling a write waits for the next poll. Writers
+// that wait together share the body of that poll in the order they came, so each one gets a
+// moment to start waiting before the next.
+func echo(srv *engineio.Server, conn engineio.Conn) {
+	defer func() { _ = conn.Close(); srv.Remove(conn.ID()) }()
+	for {
+		ft, r, err := conn.NextReader()
+		if err != nil {
+			return
+		}
+		data, err := io.ReadAll(r)
+		_ = r.Close()
+		if err != nil {
+			return
+		}
+		written := make(chan struct{})
+		go func() { defer close(written); write(conn, ft, data) }()
+		select {
+		case <-written:
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+func write(conn engineio.Conn, ft frame.Type, data []byte) {
+	w, err := conn.NextWriter(ft)
+	if err != nil {
+		return
+	}
+	_, _ = w.Write(data)
+	_ = w.Close()
+}
