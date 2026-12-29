@@ -91,6 +91,28 @@ func TestSessionWriteBatchUpgrade(t *testing.T) {
 	})
 }
 
+// TestSessionWriteBatchBeforeSwitch: an upgrade pauses the old connection before it switches the
+// session. A batch that the pause ends goes on until the switch, then on the new connection.
+func TestSessionWriteBatchBeforeSwitch(t *testing.T) {
+	next := newPeerConn()
+	var s *Session
+	calls := 0
+	old := &batchPeer{newPeerConn(), false, 0, pausedError{errors.New("paused")}, func() {
+		if calls++; calls == 3 { // the first two calls end before the switch
+			s.switchTransport("websocket", next)
+		}
+	}}
+	s = newTestSession(t, old, "polling")
+	n, err := s.WriteBatch(func() []payload.Packet {
+		return []payload.Packet{{Frame: frame.String, Type: packet.MESSAGE, Data: []byte("a")}}
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.Equal(t, 3, calls)
+	require.Equal(t, writtenPacket{ft: frame.String, pt: packet.MESSAGE, data: "a"}, next.receive(t))
+	require.Empty(t, next.out)
+}
+
 // TestSessionWriteBatchType: a packet that is no MESSAGE is an invalid message. Those before it
 // are written, on polling and after an upgrade, and the session stays open.
 func TestSessionWriteBatchType(t *testing.T) {
