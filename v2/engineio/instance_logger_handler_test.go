@@ -2,6 +2,7 @@ package engineio_test
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
@@ -51,36 +54,83 @@ func within(t *testing.T, what string, f func()) {
 	}
 }
 
-// TestInstanceLoggerReentrant: a handler can call Close of the server and of the session
-// whose record it handles.
-func TestInstanceLoggerReentrant(t *testing.T) {
-	for _, tr := range []string{"polling", "websocket"} {
-		t.Run(tr, func(t *testing.T) {
-			var srv *engineio.Server
-			conns := make(chan engineio.Conn, 1) // the session, from ConnInitor on
-			closed := make(chan struct{}, 8)
-			srv = engineio.NewServer(&engineio.Options{
-				ConnInitor: func(_ *http.Request, c engineio.Conn) { conns <- c },
-				Logger: slog.New(callback(func(msg string) {
-					if msg != "engineio: session close" {
-						return
-					}
-					c := <-conns
-					conns <- c
-					_ = c.Close()
-					_ = srv.Close()
-					closed <- struct{}{}
-				})),
-			})
-			ts := httptest.NewServer(srv)
-			t.Cleanup(ts.Close)
-			dialRaw(t, map[string]transport.Transport{"polling": polling.Default, "websocket": websocket.Default}[tr], ts.URL)
-			require.Eventually(t, func() bool { return engineio.ConnChanLen(srv) == 1 }, 5*time.Second, time.Millisecond)
-
-			within(t, "Server.Close", func() { _ = srv.Close() })
-			require.Len(t, closed, 1, "one close record")
-		})
+// writeBoth writes a message to conn with NextWriter and, where the transport has it, one with
+// WriteBatch.
+func writeBoth(conn engineio.Conn) {
+	if w, err := conn.NextWriter(frame.String); err == nil {
+		_, _ = io.WriteString(w, "hi")
+		_ = w.Close()
 	}
+	_, _ = conn.(engineio.BatchWriter).WriteBatch(func() []payload.Packet {
+		return []payload.Packet{{Frame: frame.String, Type: packet.MESSAGE, Data: []byte("hi")}}
+	})
+}
+
+// TestInstanceLoggerReentrant: a handler can write to the session whose record it handles and
+// call each Close of it and of the server, in the open and in the close record.
+func TestInstanceLoggerReentrant(t *testing.T) {
+	for name, tr := range map[string]transport.Transport{"polling": polling.Default, "websocket": websocket.Default} {
+		for _, in := range []string{"engineio: session open", "engineio: session close"} {
+			t.Run(name+" "+in[len("engineio: "):], func(t *testing.T) {
+				var srv *engineio.Server
+				conns := make(chan engineio.Conn, 1) // the session, from ConnInitor on
+				handled := make(chan struct{}, 8)
+				srv = engineio.NewServer(&engineio.Options{
+					ConnInitor: func(_ *http.Request, c engineio.Conn) { conns <- c },
+					Logger: slog.New(callback(func(msg string) {
+						if msg != in {
+							return
+						}
+						c := <-conns
+						conns <- c
+						writeBoth(c)
+						_ = c.(engineio.Lifecycle).CloseWithReason("handler")
+						_ = c.Close()
+						_ = srv.Close()
+						writeBoth(c)
+						handled <- struct{}{}
+					})),
+				})
+				ts := httptest.NewServer(srv)
+				t.Cleanup(ts.Close)
+				peer := dialRaw(t, tr, ts.URL)
+				go func() { // the peer polls
+					for {
+						_, _, r, err := peer.NextReader()
+						if err != nil {
+							return
+						}
+						_ = r.Close()
+					}
+				}()
+				if in == "engineio: session close" {
+					require.Eventually(t, func() bool { return engineio.ConnChanLen(srv) == 1 }, 5*time.Second, time.Millisecond)
+					within(t, "Server.Close", func() { _ = srv.Close() })
+				}
+				within(t, "the handler", func() { <-handled })
+				require.Eventually(t, func() bool { return srv.Count() == 0 }, 5*time.Second, time.Millisecond)
+				require.Empty(t, handled, "one record")
+			})
+		}
+	}
+}
+
+// TestInstanceLoggerServerClose: Server.Close has removed the sessions that Accept has not
+// returned before a handler has their close record, so one that never returns leaves none.
+func TestInstanceLoggerServerClose(t *testing.T) {
+	var srv *engineio.Server
+	counts := make(chan int, 1)
+	srv = engineio.NewServer(&engineio.Options{Logger: slog.New(callback(func(msg string) {
+		if msg == "engineio: session close" {
+			counts <- srv.Count()
+		}
+	}))})
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	dialRaw(t, websocket.Default, ts.URL)
+	require.Eventually(t, func() bool { return engineio.ConnChanLen(srv) == 1 }, 5*time.Second, time.Millisecond)
+	require.NoError(t, srv.Close())
+	require.Zero(t, <-counts)
 }
 
 // TestInstanceLoggerBlocked: a handler that blocks on a record of one session holds the
