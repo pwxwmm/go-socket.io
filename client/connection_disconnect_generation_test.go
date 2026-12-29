@@ -13,7 +13,7 @@ import (
 func TestClientLateRootAfterServerDisconnect(t *testing.T) {
 	cl, err := newTestManager(t, "http://unused/chat")
 	require.NoError(t, err)
-	fc := newFakeConn(t)
+	fc := newFakeConn()
 	cl.dial = func(string) (engineclient.Conn, error) { return fc, nil }
 	ready := make(chan struct{}, 1)
 	cl.OnConnect(func(Conn) error { ready <- struct{}{}; return nil })
@@ -58,7 +58,7 @@ func TestClientOldDisconnectCannotCloseNewSockets(t *testing.T) {
 			p.stall(t, p.nc, 0)
 			defer close(p.fc.release)
 			require.NoError(t, p.cl.Close())
-			next := newFakeConn(t)
+			next := newFakeConn()
 			p.cl.dial = func(string) (engineclient.Conn, error) { return next, nil }
 			p.cl.OnConnect(func(c Conn) error { c.Emit("new root"); return nil })
 			require.NoError(t, p.cl.Connect())

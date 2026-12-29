@@ -42,7 +42,7 @@ func (c *trackedFrameConn) NextReader() (eioparser.FrameType, io.ReadCloser, err
 func TestMalformedPacketClosesFrameReader(t *testing.T) {
 	cl, err := newTestManager(t, "http://unused/", WithReconnection(false))
 	require.NoError(t, err)
-	wire := &trackedFrameConn{fakeConn: newFakeConn(t), frames: make(chan *trackedFrame, 8)}
+	wire := &trackedFrameConn{fakeConn: newFakeConn(), frames: make(chan *trackedFrame, 8)}
 	cl.dial = func(string) (engineclient.Conn, error) { return wire, nil }
 	connected := make(chan struct{}, 1)
 	cl.OnConnect(func(Conn) error { connected <- struct{}{}; return nil })

@@ -57,7 +57,15 @@ func (v longValuer) LogValue() slog.Value { return slog.StringValue(v.s) }
 
 type panickingError struct{ msg string }
 
-func (e *panickingError) Error() string { return e.msg }
+// Error panics explicitly for a nil receiver. A nil dereference would panic too, but on
+// Windows it is a hardware exception, which the system handles on the goroutine stack; the
+// process dies with "exception dispatched below goroutine stack bottom" if it does not fit.
+func (e *panickingError) Error() string {
+	if e == nil {
+		panic("nil receiver")
+	}
+	return e.msg
+}
 
 // TestRecordValuesAreBounded checks that every string or error attribute value of a
 // record logged through a wrapped logger is at most maxValueBytes long: a longer one is

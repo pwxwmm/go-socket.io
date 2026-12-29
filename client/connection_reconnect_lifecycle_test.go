@@ -20,7 +20,7 @@ func TestClientReconnectHandlerSerial(t *testing.T) {
 			cl, err := newTestManager(t, "http://unused/", WithReconnectionAttempts(1), WithReconnectionDelay(time.Millisecond), WithRandomizationFactor(-1))
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = cl.Close() })
-			first, second, third := newFakeConn(t), newFakeConn(t), newFakeConn(t)
+			first, second, third := newFakeConn(), newFakeConn(), newFakeConn()
 			second.reads = make(chan string, 1)
 			second.reads <- "0"
 			third.reads = make(chan string, 1)
@@ -83,7 +83,7 @@ func TestClientReconnectCancellation(t *testing.T) {
 			cl, err := newTestManager(t, "http://unused/", WithTimeout(-1), WithReconnectionDelay(time.Millisecond), WithRandomizationFactor(-1))
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = cl.Close() })
-			first, late := newFakeConn(t), newFakeConn(t)
+			first, late := newFakeConn(), newFakeConn()
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			defer once.Do(func() { close(release) })
@@ -150,7 +150,7 @@ func TestClientVolatileBeforeConnect(t *testing.T) {
 	cl, err := newTestManager(t, "http://unused/")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = cl.Close() })
-	fc := newFakeConn(t)
+	fc := newFakeConn()
 	cl.dial = func(string) (engineclient.Conn, error) { return fc, nil }
 	ready := make(chan Conn, 1)
 	cl.OnConnect(func(c Conn) error { ready <- c; return nil })
@@ -173,7 +173,7 @@ func TestClientCloseBeforeNamespaceReplyCancelsLifetime(t *testing.T) {
 	cl, err := newTestManager(t, "http://unused/")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = cl.Close() })
-	fc := newFakeConn(t)
+	fc := newFakeConn()
 	cl.dial = func(string) (engineclient.Conn, error) { return fc, nil }
 	require.NoError(t, cl.Connect())
 	nc, ok := cl.state.conn.namespaces.Get(rootNamespace)

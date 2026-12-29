@@ -28,7 +28,7 @@ func newRejoinPeer(t *testing.T, opts ...Option) *rejoinPeer {
 	t.Helper()
 	cl, err := newTestManager(t, "http://unused/", opts...)
 	require.NoError(t, err)
-	p := &rejoinPeer{cl: cl, fc: newFakeConn(t), connects: make(chan string, 8), disconnects: make(chan string, 8)}
+	p := &rejoinPeer{cl: cl, fc: newFakeConn(), connects: make(chan string, 8), disconnects: make(chan string, 8)}
 	cl.dial = func(string) (engineclient.Conn, error) { return p.fc, nil }
 	p.root, p.chat = cl.Socket("/"), cl.Socket("/chat")
 	for _, s := range []*Socket{p.root, p.chat} {
@@ -140,7 +140,7 @@ func TestSocketConnectWhileReconnecting(t *testing.T) {
 	p := newRejoinPeer(t, WithReconnectionDelay(time.Millisecond), WithRandomizationFactor(-1))
 	p.fc.reads <- "1/chat,"
 	require.Equal(t, "/chat:io server disconnect", recv(t, p.disconnects, "server disconnect"))
-	next := newFakeConn(t)
+	next := newFakeConn()
 	dials := make(chan struct{}, 4)
 	release := make(chan struct{})
 	p.cl.dial = func(string) (engineclient.Conn, error) {
@@ -206,7 +206,7 @@ func TestSocketConnectBetweenReconnectionAttempts(t *testing.T) {
 		p := newRejoinPeer(t, WithReconnectionDelay(time.Millisecond), WithRandomizationFactor(-1))
 		p.fc.reads <- "1/chat,"
 		require.Equal(t, "/chat:io server disconnect", recv(t, p.disconnects, "server disconnect"))
-		next := newFakeConn(t)
+		next := newFakeConn()
 		var dials atomic.Int32
 		p.cl.dial = func(string) (engineclient.Conn, error) {
 			dials.Add(1)
@@ -221,7 +221,6 @@ func TestSocketConnectBetweenReconnectionAttempts(t *testing.T) {
 		})
 		reconnects := make(chan int, 1)
 		p.cl.OnReconnect(func(n int) { reconnects <- n })
-		t.Cleanup(func() { _ = p.cl.Close() }) // before next closes
 		t.Cleanup(unblock)
 		close(p.fc.peerGone)
 		require.Equal(t, 1, recv(t, attempting, "first reconnection attempt"))
@@ -242,7 +241,7 @@ func TestSocketConnectJoinsDialInProgress(t *testing.T) {
 			t.Run(dialer+"/"+end, func(t *testing.T) {
 				cl, err := newTestManager(t, "http://unused/")
 				require.NoError(t, err)
-				fc := newFakeConn(t)
+				fc := newFakeConn()
 				dialing, release := make(chan struct{}, 2), make(chan struct{})
 				cl.dial = func(string) (engineclient.Conn, error) {
 					dialing <- struct{}{}
@@ -286,7 +285,7 @@ func TestReconnectionAsksAgainForRejectedNamespace(t *testing.T) {
 	require.NoError(t, err)
 	conns := make(chan *fakeConn, 3)
 	for i := 0; i < cap(conns); i++ {
-		conns <- newFakeConn(t)
+		conns <- newFakeConn()
 	}
 	current := make(chan *fakeConn, cap(conns))
 	cl.dial = func(string) (engineclient.Conn, error) {
@@ -318,7 +317,7 @@ func TestReconnectionAsksAgainForRejectedNamespace(t *testing.T) {
 func TestSocketConnectDials(t *testing.T) {
 	cl, err := newTestManager(t, "http://unused/", WithReconnectionDelay(time.Millisecond), WithRandomizationFactor(-1))
 	require.NoError(t, err)
-	fc := newFakeConn(t)
+	fc := newFakeConn()
 	failed := errors.New("down")
 	dials := 0
 	cl.dial = func(string) (engineclient.Conn, error) {
@@ -345,7 +344,7 @@ func TestClientConnectFailureStartsNoReconnection(t *testing.T) {
 		attempts := make(chan int, 4)
 		cl.OnReconnectAttempt(func(n int) { attempts <- n })
 		failed := errors.New("down")
-		fc := newFakeConn(t)
+		fc := newFakeConn()
 		dials := 0
 		cl.dial = func(string) (engineclient.Conn, error) {
 			dials++
@@ -391,7 +390,7 @@ func failedConnectAfterClose(t *testing.T, closer string, open func(*rejoinPeer)
 	m.mu.Lock()
 	old := m.conn
 	m.mu.Unlock()
-	next := newFakeConn(t)
+	next := newFakeConn()
 	failed := errors.New("down")
 	var dials atomic.Int32
 	p.cl.dial = func(string) (engineclient.Conn, error) {
@@ -467,7 +466,7 @@ func TestFirstConnectDisconnectBeforeReplyClosesSocket(t *testing.T) {
 	t.Run("only namespace of a dialed connection", func(t *testing.T) {
 		cl, err := newTestManager(t, "http://unused/chat")
 		require.NoError(t, err)
-		first, second := newFakeConn(t), newFakeConn(t)
+		first, second := newFakeConn(), newFakeConn()
 		dials := make(chan *fakeConn, 2)
 		dials <- first
 		dials <- second
@@ -506,7 +505,7 @@ func TestFirstConnectDisconnectBeforeReplyClosesSocket(t *testing.T) {
 	t.Run("first Socket.Connect on a connection", func(t *testing.T) {
 		p := newRejoinPeer(t)
 		require.NoError(t, p.cl.Close())
-		next := newFakeConn(t)
+		next := newFakeConn()
 		p.cl.dial = func(string) (engineclient.Conn, error) { return next, nil }
 		p.fc = next
 		require.NoError(t, p.root.Connect())
@@ -526,7 +525,7 @@ func TestFirstConnectDisconnectBeforeReplyClosesSocket(t *testing.T) {
 		require.NoError(t, p.chat.Close())
 		require.Equal(t, "/chat:io client disconnect", recv(t, p.disconnects, "Socket.Close"))
 		require.NoError(t, p.chat.Connect())
-		next := newFakeConn(t)
+		next := newFakeConn()
 		p.cl.dial = func(string) (engineclient.Conn, error) { return next, nil }
 		reconnects := make(chan int, 2)
 		p.cl.OnReconnect(func(n int) { reconnects <- n })
@@ -574,7 +573,7 @@ func closeHeld(t *testing.T, p *rejoinPeer, closeIt, open func() error) (closed,
 	m.mu.Lock()
 	old := m.conn
 	m.mu.Unlock()
-	next = newFakeConn(t)
+	next = newFakeConn()
 	var atDial atomic.Bool
 	dialing := make(chan struct{}, 1)
 	p.cl.dial = func(string) (engineclient.Conn, error) {
@@ -649,7 +648,7 @@ func TestSocketConnectBeforeReconnectionStarts(t *testing.T) {
 	p := newRejoinPeer(t, WithReconnectionDelay(time.Millisecond), WithRandomizationFactor(-1))
 	p.fc.reads <- "1/chat,"
 	require.Equal(t, "/chat:io server disconnect", recv(t, p.disconnects, "server disconnect"))
-	next := newFakeConn(t)
+	next := newFakeConn()
 	var dials atomic.Int32
 	p.cl.dial = func(string) (engineclient.Conn, error) {
 		if dials.Add(1) == 1 {
@@ -664,12 +663,15 @@ func TestSocketConnectBeforeReconnectionStarts(t *testing.T) {
 		default:
 		}
 	})
-	t.Cleanup(func() { _ = p.cl.Close() }) // before next closes
 	joined := make(chan string, 1)
 	// The root's OnDisconnect runs before the connection's recovery starts.
+	// It also runs when cleanup closes the Client, which must not be opened again.
+	var once sync.Once
 	p.root.OnDisconnect(func(Conn, string) {
-		err := p.chat.Connect()
-		joined <- fmt.Sprintf("err %v, dials %d", err, dials.Load())
+		once.Do(func() {
+			err := p.chat.Connect()
+			joined <- fmt.Sprintf("err %v, dials %d", err, dials.Load())
+		})
 	})
 	close(p.fc.peerGone)
 	require.Equal(t, "err <nil>, dials 0", recv(t, joined, "Connect"))
@@ -755,7 +757,7 @@ func TestSocketConnectReleasesNamespaceJoinedWhileClosed(t *testing.T) {
 func TestSocketConnectDialJoinsSocketsNotClosed(t *testing.T) {
 	cl, err := newTestManager(t, "http://unused/")
 	require.NoError(t, err)
-	fc := newFakeConn(t)
+	fc := newFakeConn()
 	cl.dial = func(string) (engineclient.Conn, error) { return fc, nil }
 	connects := make(chan string, 8)
 	root, chat, open, closed := cl.Socket("/"), cl.Socket("/chat"), cl.Socket("/open"), cl.Socket("/closed")
@@ -804,7 +806,7 @@ func TestConnectIgnoresDisconnectReadByClosingConnection(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newRejoinPeer(t)
-			next := newFakeConn(t)
+			next := newFakeConn()
 			dials, release := make(chan struct{}, 1), make(chan struct{})
 			p.cl.dial = func(string) (engineclient.Conn, error) {
 				dials <- struct{}{}
@@ -862,7 +864,7 @@ func TestConnectIgnoresDisconnectReadByClosingConnection(t *testing.T) {
 // reopened: the Socket joins the connection another Socket's Connect dials.
 func TestConnectIgnoresDisconnectReadByClosedConnectionAfterFailedDial(t *testing.T) {
 	p := newRejoinPeer(t)
-	next := newFakeConn(t)
+	next := newFakeConn()
 	failed := errors.New("down")
 	var dials atomic.Int32
 	p.cl.dial = func(string) (engineclient.Conn, error) {
@@ -897,7 +899,7 @@ func TestSocketConnectAfterReconnectionGaveUp(t *testing.T) {
 	p := newRejoinPeer(t, WithReconnectionDelay(time.Millisecond), WithRandomizationFactor(-1), WithReconnectionAttempts(1))
 	p.fc.reads <- "1/chat,"
 	require.Equal(t, "/chat:io server disconnect", recv(t, p.disconnects, "server disconnect"))
-	next := newFakeConn(t)
+	next := newFakeConn()
 	var dials atomic.Int32
 	p.cl.dial = func(string) (engineclient.Conn, error) {
 		if dials.Add(1) == 1 {
@@ -925,18 +927,21 @@ func TestSocketConnectAfterConnectionEndedWithoutReconnection(t *testing.T) {
 	p := newRejoinPeer(t, WithReconnection(false))
 	p.fc.reads <- "1/chat,"
 	require.Equal(t, "/chat:io server disconnect", recv(t, p.disconnects, "server disconnect"))
-	next := newFakeConn(t)
+	next := newFakeConn()
 	var dials atomic.Int32
 	p.cl.dial = func(string) (engineclient.Conn, error) {
 		dials.Add(1)
 		return next, nil
 	}
-	t.Cleanup(func() { _ = p.cl.Close() }) // before next closes
 	joined := make(chan string, 1)
 	// The root's OnDisconnect runs before the end of the connection is handled.
+	// It also runs when cleanup closes the Client, which must not be opened again.
+	var once sync.Once
 	p.root.OnDisconnect(func(Conn, string) {
-		err := p.chat.Connect()
-		joined <- fmt.Sprintf("err %v, dials %d", err, dials.Load())
+		once.Do(func() {
+			err := p.chat.Connect()
+			joined <- fmt.Sprintf("err %v, dials %d", err, dials.Load())
+		})
 	})
 	close(p.fc.peerGone)
 	require.Equal(t, "err <nil>, dials 1", recv(t, joined, "Connect"))
@@ -1003,7 +1008,7 @@ func TestClientConnectLeavesClosedNamespacesClosed(t *testing.T) {
 	})
 	t.Run("dial in progress", func(t *testing.T) {
 		p, side := newClosedPairPeer(t, WithReconnectionDelay(time.Millisecond), WithRandomizationFactor(-1))
-		next := newFakeConn(t)
+		next := newFakeConn()
 		var dials atomic.Int32
 		entered, release, waits := make(chan struct{}, 1), make(chan struct{}), make(chan struct{}, 1)
 		p.cl.dial = func(string) (engineclient.Conn, error) {
@@ -1015,7 +1020,6 @@ func TestClientConnectLeavesClosedNamespacesClosed(t *testing.T) {
 		var once sync.Once
 		unblock := func() { once.Do(func() { close(release) }) }
 		t.Cleanup(unblock)
-		t.Cleanup(func() { _ = p.cl.Close() }) // before next closes
 		p.cl.state.testHookJoinWaits = func() { waits <- struct{}{} }
 		close(p.fc.peerGone)
 		recv(t, entered, "reconnection dial")
@@ -1039,7 +1043,7 @@ func TestClientConnectLeavesClosedNamespacesClosed(t *testing.T) {
 func TestClientConnectDialReopensClosedNamespaces(t *testing.T) {
 	t.Run("after Client.Close", func(t *testing.T) {
 		p, _ := newClosedPairPeer(t)
-		next := newFakeConn(t)
+		next := newFakeConn()
 		var dials atomic.Int32
 		p.cl.dial = func(string) (engineclient.Conn, error) {
 			dials.Add(1)
@@ -1060,7 +1064,7 @@ func TestClientConnectDialReopensClosedNamespaces(t *testing.T) {
 			m.mu.Lock()
 			old := m.conn
 			m.mu.Unlock()
-			next := newFakeConn(t)
+			next := newFakeConn()
 			failed := errors.New("down")
 			var dials atomic.Int32
 			p.cl.dial = func(string) (engineclient.Conn, error) {
@@ -1071,7 +1075,6 @@ func TestClientConnectDialReopensClosedNamespaces(t *testing.T) {
 			}
 			attempts := make(chan int, 4)
 			p.cl.OnReconnectAttempt(func(n int) { attempts <- n })
-			t.Cleanup(func() { _ = p.cl.Close() }) // before next closes
 			close(p.fc.peerGone)
 			// connectionEnded records the end of a connection in the critical
 			// section in which it starts that connection's reconnection run.

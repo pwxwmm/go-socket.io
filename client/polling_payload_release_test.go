@@ -20,6 +20,8 @@ import (
 // further from it: the client disconnects, Close returns and no library
 // goroutine remains.
 func TestMalformedPollingPacketReleasesPayload(t *testing.T) {
+	// A goroutine that an earlier test left behind is reported by TestMain.
+	before := moduleGoroutines()
 	srv := engineio.NewServer(shortPingOptions()...)
 	ts := httptest.NewServer(srv)
 	t.Cleanup(func() { _ = srv.Close(); ts.Close() })
@@ -50,6 +52,13 @@ func TestMalformedPollingPacketReleasesPayload(t *testing.T) {
 	require.NoError(t, recv(t, closed, "client Close"))
 	require.NoError(t, server.Close())
 	require.NoError(t, srv.Close())
-	require.Eventually(t, func() bool { return len(leakedModuleStacks()) == 0 }, time.Second, 10*time.Millisecond,
+	require.Eventually(t, func() bool {
+		for id := range moduleGoroutines() {
+			if _, ok := before[id]; !ok {
+				return false
+			}
+		}
+		return true
+	}, time.Second, 10*time.Millisecond,
 		"payload reader or another library worker remains after close")
 }
