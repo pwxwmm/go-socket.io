@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
@@ -187,7 +188,9 @@ func (q *outbound) wait() bool {
 }
 
 // take returns the first queued group and with it the groups after it while the polling
-// body of all stays within limit; none when the queue was closed since wait.
+// body of all stays within limit; none when the queue was closed since wait. The result is a
+// copy: a writer that is held in a write would otherwise keep, with an array of the queue,
+// messages that the queue has discarded.
 func (q *outbound) take(limit int) []group {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -200,19 +203,19 @@ func (q *outbound) take(limit int) []group {
 			break
 		}
 	}
-	groups := q.groups[:n:n]
+	groups := slices.Clone(q.groups[:n])
+	clear(q.groups[:n]) // the array stays with the queue
 	q.groups = q.groups[n:]
 	return groups
 }
 
-// done returns the budget of groups, which take returned, and releases their memory.
+// done returns the budget of groups, which take returned.
 func (q *outbound) done(groups []group) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for i := range groups {
 		q.count--
 		q.bytes -= groups[i].size
-		groups[i] = group{} // the queue may still hold the array
 	}
 }
 

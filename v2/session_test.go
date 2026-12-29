@@ -506,6 +506,27 @@ func TestOutboundLimits(t *testing.T) {
 		require.False(t, q.unsent(), "written")
 	})
 
+	// The queue does not keep a message that the writer has taken, and a writer that is held
+	// in a write does not keep the messages behind it.
+	t.Run("memory", func(t *testing.T) {
+		q := newOutbound(3, 10)
+		for i := range 3 {
+			require.NoError(t, q.push(group{text: []byte{byte('a' + i)}, size: 1}))
+		}
+		array := q.groups
+		taken := q.take(0)
+		require.Equal(t, []group{{}, {text: []byte("b"), size: 1}, {text: []byte("c"), size: 1}}, array)
+		require.NotSame(t, &array[0], &taken[0])
+		require.Equal(t, []group{{text: []byte("a"), size: 1}}, taken)
+
+		q.close()
+		require.False(t, q.wait(), "nothing is left to write")
+		require.Empty(t, q.take(0))
+		require.Nil(t, q.groups)
+		q.done(taken)
+		require.Equal(t, [2]int{0, 0}, [2]int{q.count, q.bytes})
+	})
+
 	t.Run("answers of the server", func(t *testing.T) {
 		for _, nsp := range []string{"/b", "/missing"} {
 			f := start(t, Options{OutboundQueueGroups: 1})
