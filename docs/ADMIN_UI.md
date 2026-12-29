@@ -38,7 +38,7 @@ a number, Unix milliseconds.
 | `session` | `sessionId` string | both | stored in the browser and sent as `auth.sessionId` after a page load |
 | `config` | `{supportedFeatures: string[]}` | both | selects pages and buttons |
 | `server_stats` | `ServerStats` | both | server list, dashboard; a server without one for 10 s is shown as unhealthy, stays in the list and in every total |
-| `all_sockets` | `Socket[]` | development | **replaces** every socket, room and client, at any time; selects the namespace the pages show, which no other event does |
+| `all_sockets` | `Socket[]` | development | **replaces** every socket, room and client, at any time; selects the namespace the pages show, which no other event does; an open page of one socket keeps the object it was opened with |
 | `socket_connected` | `Socket`, time | development | adds the socket; ignored for a known ID, except in the event list |
 | `socket_updated` | `{id, nsp, data}` or `{id, nsp, transport}` | development | deep-merged into a known socket: a removed object key stays visible, and arrays merge by index, so `["x","y"]` followed by `["z"]` shows `["z","y"]` |
 | `socket_disconnected` | `nsp`, `id`, `reason` strings, time | development | removes the socket; `reason` is only shown |
@@ -84,8 +84,11 @@ Engine.IO MESSAGE packets with a non-empty payload; bytes exclude the packet typ
 `subType` is absent for the other types.
 
 `reason` of `socket_disconnected` is the disconnect reason of ROADMAP 2.3 (*Disconnect
-reasons*). `connect timeout` does not occur, because it ends sockets whose CONNECT was not
-acknowledged, and these are not reported.
+reasons*), and the `subType` of `rawDisconnection` is the Engine.IO close reason of the
+session. A client that closes its websocket connection, or whose connection is lost, gives
+`transport close` in both, as in the fixtures; the same section of the ROADMAP has the rule
+for every end of a websocket connection. `connect timeout` does not occur, because it ends
+sockets whose CONNECT was not acknowledged, and these are not reported.
 
 Counting starts when the module admits the first admin client and stops when the last one
 leaves. The session and the CONNECT of the first admin client are therefore not counted; its
@@ -100,8 +103,12 @@ CONNECT answer and everything after it are, and so are later admin clients.
 - `all_sockets` is never empty: it always contains the socket of the admin client that
   receives it. The UI selects its namespace only from this event, and with an empty list the
   Sockets page stays empty.
-- `server_stats` every two seconds while an admin client is connected. All clients get the
-  same counts.
+- `server_stats` every two seconds while an admin client is connected, counted from the
+  admission of the first one. All clients get the same counts.
+- A later `all_sockets` on the same connection
+  ([Buffering and overflow](#buffering-and-overflow)) is followed by a `server_stats` whose
+  `aggregatedEvents` is empty again. The UI adds up every count it receives, so the counts
+  come only with the timer.
 - A connecting socket: `room_joined` for each room it is in, then `socket_connected`, whose
   `rooms` lists them. The UI ignores the rooms of a socket it does not know.
 - An ending socket: `socket_disconnected`, then `room_left` for each of its rooms, in any
@@ -161,8 +168,10 @@ The UI keys servers by `serverId`, sums the counts of all it has seen, unhealthy
 included, and removes none by itself. An ID that changes with every start would therefore
 count a restarted server twice until the page is reloaded.
 
-- The default is the host name. It survives a restart, and the restarted server replaces its
-  old entry.
+- The default is the host name. It survives a restart, so the restarted server keeps its
+  entry. The UI merges each `server_stats` into that entry, and the array `namespaces` by
+  index: a namespace that the restarted server no longer has stays in the dashboard until the
+  page is reloaded.
 - Servers that would share it need an explicit `ServerID` each: two processes on one host,
   containers with the same host name, several `Server` values in one process. Within one
   process a second `Instrument` with the default ID returns an error until `Admin.Close` of
@@ -191,6 +200,7 @@ count a restarted server twice until the page is reloaded.
 | arguments of any size are sent | above `MaxPayloadBytes` they are omitted | bounded memory |
 | `all_sockets` holds every socket | at most `MaxSockets`, and what fits one message | see [Large servers](#large-servers) |
 | a socket record of any size is sent | above half of `MaxEventBytes` with empty `headers`, `query`, `url` and `data` | one record cannot displace the others |
+| `data` of the admin's own socket is its `socket.data` | the object with the member `adminView` | the state of the view, see [Large servers](#large-servers) |
 
 ### Comparison with the fixtures
 
@@ -198,7 +208,8 @@ A test of 5L-B runs the actions of each scenario against a Go server and compare
 that the admin client receives. A step is identified by its title, which is unique within its
 scenario. The scenarios with a mode or options that are not the Go defaults set them
 explicitly. The Go server passes with exactly the rules below; any other difference is a
-failure, a missing or an additional member of an object included.
+failure, a missing or an additional member of an object included. For a step in the second
+table, that table applies first and the rules for every step to the rest.
 
 **Rules for every step**
 
@@ -211,8 +222,9 @@ failure, a missing or an additional member of an object included.
 | `all_sockets`, `rooms`, `namespaces`, `aggregatedEvents` | sets; `namespaces` of Go is sorted by name |
 | order of object members | not compared |
 | `headers`, `query`, `url` | only names the action sets itself are compared, the others depend on the client library; `authorization` and `cookie` must be absent, and names in the default `RedactNames` must have the value `[redacted]`, percent-encoded in `url` |
-| `server_stats` | the Go server sends it by its own timer: where the fixture step has none it is ignored, where it has one the last one of the step is compared, once the counts have settled |
-| `rawConnection`, `rawDisconnection`, `packetsIn` | the test clients send and close as `socket.io-client` does; per type and subtype, the sum since the previous step with `server_stats` equals the sum of the fixture, whose entries with the timestamp of the step in which the first admin client connects, or an earlier one, are left out |
+| `server_stats` | the Go server sends it by its own timer: where the fixture step has none it is ignored, where it has one the last one of the step is compared, once the counts have settled. The one that follows an admission is required by the second table and is not ignored. The period and the first `aggregatedEvents` have a test of their own ([Verification](#verification), statistics) |
+| `adminView` | `data` of the admin's own socket in `all_sockets` is compared without this member, and a `socket_updated` of that socket is ignored in every step; the truncation test checks both |
+| `rawConnection`, `rawDisconnection`, `packetsIn` | the test clients send and close as `socket.io-client` does, and close while the server writes nothing to them; per type and subtype, the sum since the previous step with `server_stats` equals the sum of the fixture, whose entries with the timestamp of the step in which the first admin client connects, or an earlier one, are left out |
 | `packetsOut` | not compared with the fixture, whose admin events differ in number; the sum of the scenario equals the number of Socket.IO messages, each attachment one more, that all clients of the test received from the CONNECT answer of the first admin client on, up to the last `server_stats` and without it |
 | `bytesIn`, `bytesOut` | present and positive in exactly the seconds that have `packetsIn` or `packetsOut` |
 
@@ -220,7 +232,7 @@ failure, a missing or an additional member of an object included.
 
 | Scenario | Step | Go result |
 | --- | --- | --- |
-| every one with a successful login | the step in which an admin client connects | in this order CONNECT, `session` where the fixture has it, `config`, `all_sockets` where the fixture has it, `server_stats`; no `room_joined` and no `socket_connected` of the admin's own socket |
+| every one | every step in which an admin client is admitted, with or without a login | in this order CONNECT, `session` where the fixture has it, `config`, `all_sockets` where the fixture has it, `server_stats` with an empty `aggregatedEvents`; no `room_joined` and no `socket_connected` of the admin's own socket |
 | `development` | the session connects to a second namespace | no `socket_updated` |
 | `development` | the server deletes a member of data | skipped: `SetData` replaces the whole value and reports it, there is no change of a member |
 | `development` | statistics after disconnections; end of the scenario | no `/unknown` in `namespaces` |
@@ -235,8 +247,8 @@ The admin namespace is part of what the UI shows: admin sockets appear in `all_s
 the connection and room events and in `namespaces`, and the Engine.IO counters include their
 traffic. Events of the admin namespace are never reported: the observer callback discards
 them before any queue, so reporting an event produces no further event. One server has one
-instrumentation; a second `Start` for it fails, because two would report each other's events
-without end.
+instrumentation, because two would report each other's events without end: `Instrument`
+refuses options that are already instrumented ([Lifecycle](#lifecycle)).
 
 ## Authentication
 
@@ -245,19 +257,30 @@ without end.
 Only a socket whose own CONNECT passed the check of the module receives an admin event or runs
 a command.
 
-- `Instrument` wraps `Options.Adapter`. The wrapped factory, called for the admin namespace,
-  registers the middleware, `OnConnect` and `OnRaw` of the module before it returns, and a
-  namespace accepts a CONNECT only after its factory returned (ROADMAP 2.2, *Registration in
-  the factory*). The namespace therefore never
-  exists without the check, whoever creates it. Until `Start` has succeeded the middleware
-  rejects every client.
+- `Instrument` wraps `Options.Adapter`. The factory it returns, called for the admin
+  namespace, first registers the middleware, `OnConnect` and `OnRaw` of the module and then
+  calls the factory it wraps. A namespace accepts a CONNECT only after its factory returned
+  (ROADMAP 2.2, *Registration in the factory*), so the namespace never exists without the
+  check, whoever creates it. Until `Start` has succeeded the middleware rejects every client.
+- `Options.Namespace` is normalized as `Server.Namespace` does it (ROADMAP 2.2, *Names*):
+  `admin` is `/admin`. The factory, the validation and `PreviewExclude` use that name.
+- The factory binds the instrumentation to the namespace it builds and refuses to build a
+  second one, which is how a second server built from the same options is found. When the
+  factory it wraps returns an error, it releases the binding and returns that error. The
+  registrations are gone with the namespace, and the next `Server.Namespace` or `Start`
+  builds it again (ROADMAP 2.2, *Creation*).
+- After the factory it wraps has returned an adapter, the factory of the module does nothing
+  that can fail, so it never returns an error while it holds an open adapter. An adapter
+  that is returned into a shutdown is closed by the server (ROADMAP 2.2, *Shutdown*).
 - The middleware marks a socket after a successful check and removes the mark when the context
   of the socket ends, which every end of a socket does at once: a rejection by a later
   middleware, a deadline, or a second CONNECT that ends a pending one (ROADMAP 2.3, *Packets by
   state*). Every send and every command handler tests the mark; a socket without it
   is disconnected and gets nothing.
-- The module owns the namespace: a registration of `OnConnect` or `OnRaw` by the application
-  fails as a duplicate, and its middleware runs after that of the module.
+- The module registers first and so owns the namespace: its middleware runs before any
+  other, and a registration of `OnConnect` or `OnRaw` by the application fails as a
+  duplicate, in the factory that the module wraps too. A factory of the application that registers
+  callbacks on every namespace leaves out the admin namespace.
 
 ### Check
 
@@ -272,8 +295,16 @@ a command.
   A session ID above 128 bytes is unknown without a call of the store.
 - Every failure is the CONNECT_ERROR message `invalid credentials`, the only text for which
   the UI opens its login dialog on a reconnection. To keep it so, the context of the store
-  and of `Authenticate` ends one second before `ConnectTimeout`, or after half of it when it
-  is below two seconds; a check that has not ended by then is a failure.
+  and of `Authenticate` ends one second before `ConnectTimeout` (10 s by default), or after
+  half of it when it is below two seconds. A result that comes after the end of the context
+  is a failure, whatever it is.
+- The check runs in the CONNECT task of the client; the module starts no goroutine for it.
+  The task keeps its slot until the check has really returned, after its deadline too, and a
+  session has `MaxConcurrentConnects` slots, four by default (ROADMAP 2.3, *CONNECT tasks*).
+  Checks that do not end are therefore bounded for each session, and an `AuthFunc` has to
+  return when its context ends. One that returns only after `ConnectTimeout` changes nothing
+  any more: the server has answered with the CONNECT_ERROR of that timeout, for which the UI
+  opens no login dialog on a reconnection.
 - An error of the store on a lookup counts as an unknown session, one of `Authenticate` as a
   failure.
 - `BasicAuth` compares SHA-256 digests of the username in constant time and runs bcrypt on
@@ -281,12 +312,26 @@ a command.
   accepts the `$2a$`, `$2b$` and `$2y$` prefixes and rejects a malformed hash at
   construction. At most four checks of one `BasicAuth` value run at once; the others wait
   within their context, so logins cannot take every CPU.
+- bcrypt cannot be interrupted. A check of `BasicAuth` whose turn comes with less than two
+  seconds of its context left, or with less than half of the time it had at the call when
+  that was below four seconds, fails without running bcrypt. With the default
+  `ConnectTimeout` a check that runs bcrypt thus has two seconds before its context ends and
+  three before `ConnectTimeout`: a hash that takes up to two seconds is answered with its
+  result, and one that takes up to three with `invalid credentials`. The exception is a
+  slower hash, from a high cost on a slow machine: its answer can come after
+  `ConnectTimeout`, with the result described above. Choose a cost that the server checks
+  in well under two seconds.
 - In development mode at most `MaxDevelopmentClients` clients (default 8) are connected. A
   further one with valid credentials is refused with the CONNECT_ERROR
   `too many admin clients`. The login dialog shows this text. A page that was connected before stays
   disconnected and has to be reloaded, because `socket.io-client` does not repeat a CONNECT
   after a CONNECT_ERROR. Production mode has no limit; a client costs one packet in two
   seconds.
+- A connection that is lost without a close, after a change of network for example, keeps
+  its place until its session ends with `ping timeout`. The pages that reconnect meanwhile
+  count beside their old connections, and those above the limit are refused as described.
+  Set `MaxDevelopmentClients` to twice the number of pages that are open at the same time:
+  the default serves four such pages, and eight that do not lose their connections together.
 
 There is no rate limit and no lockout. A client without credentials can guess passwords as
 fast as four concurrent bcrypt checks allow and delay other logins by occupying them. Every
@@ -314,7 +359,13 @@ session nor a connection, and a connection may outlast `SessionTTL`. To revoke a
 1. change the credentials, which needs a restart when they are arguments of `BasicAuth`;
 2. clear the store: `MemorySessionStore.Clear`, the restart, or the deletion of the keys of a
    shared store, whose sessions survive a restart;
-3. end the connections: the restart, or `_disconnect` without a filter on the admin namespace.
+3. end the connections: the restart, the call `Namespace.Commands().DisconnectSockets` on the
+   admin namespace by the application, or `_disconnect` without a filter on the admin
+   namespace from the UI, which needs `AllowCommands`.
+
+A login whose check began before step 1 can still save a session or connect after steps 2
+and 3. Repeat both once `ConnectTimeout` has passed since step 1; an `AuthFunc` that honours
+its context has returned by then.
 
 ### Log records
 
@@ -355,14 +406,21 @@ Redaction runs on the worker of the admin client, before a record is written.
 
 ## Buffering and overflow
 
-The observer callback puts a record into the queue of each admin client and returns. It
-sends nothing, runs no application code and does not wait for a client. One worker per admin
-client encodes, redacts and sends.
+The observer callback puts a record into the queue of each development client whose view
+has the socket, and returns. It sends nothing, runs no application code and does not wait for
+a client. One worker per admin client encodes, redacts and sends.
 
-- The queue is bounded by `QueueRecords` (default 8192) and `QueueBytes` (default 8 MiB). It
-  holds what is observed from the registration on, during the synchronization too. An event
-  counts its arguments and attachments, a room its name, every record 256 bytes more. The
-  arguments of an event are copied once and shared by the queues.
+- The queue is bounded by `QueueRecords` (default 8192) and `QueueBytes` (default 8 MiB). An
+  event counts its arguments and attachments, a room its name, every record 256 bytes more.
+- The *view* of a client is the set of sockets the UI of that client knows, at most
+  `MaxSockets` ([Large servers](#large-servers)). The callback drops an observation of a
+  socket outside the view before it copies or queues anything, so the load of a queue follows
+  its view and not the server. The arguments of an event are copied once for the queues that
+  take it, and not at all when none does.
+- The exception is the start of a synchronization
+  ([Snapshot and live updates](#snapshot-and-live-updates)). From the attachment of the queue
+  until the worker has the snapshot, the view is not known and the queue takes every
+  observation of the server. It may overflow then.
 - The snapshot is not part of the queue. It is bounded by `MaxSockets` references and their
   room names, and the worker encodes one socket at a time into the one message that carries
   them.
@@ -371,14 +429,19 @@ client encodes, redacts and sends.
   overflow closes the session.
 - On overflow the queue is discarded and the view of this client is *stale*: the worker logs
   the number of dropped records at WARN, marks the view (see below), waits and synchronizes
-  again on the same connection. The new `all_sockets` replaces everything the UI shows, so a
-  partial view is never continued. Neither a login nor a reconnection is needed.
-- The wait is 1 s after the first overflow and doubles up to 60 s; 60 s without an overflow
-  reset it. While it lasts nothing is collected for the client, which still gets
-  `server_stats`. A server that is too busy for the UI therefore shows a view that is
-  refreshed about once a minute and marked as stale, and spends one snapshot on it.
-- A client that reads nothing is ended by the heartbeat of its session (`ping timeout`). Until
-  then it holds at most its queue, half of the outbound budget and one `all_sockets`.
+  again on the same connection. The new `all_sockets` replaces everything the lists of the UI
+  show, so a partial view is never continued. Neither a login nor a reconnection is needed.
+- The wait is 1 s after the first overflow and doubles with each further one, up to 60 s. An
+  overflow that comes 60 s or more after the last synchronization was completed starts at
+  1 s again; one that comes earlier, or during a synchronization, does not. While the wait
+  lasts nothing is collected for the client, which still gets `server_stats`. Under a
+  constant overload the wait therefore stays at 60 s: the view is refreshed about once a
+  minute, is marked as stale in between and costs one snapshot a minute.
+- A client that stops reading while the server writes to it is ended after `WriteTimeout`
+  (10 s by default) with `transport error`, on both transports. A client that only stops
+  polling, or whose connection still takes the data while it answers no PING, is ended by
+  the heartbeat of its session with `ping timeout`. Until then it holds at most its queue,
+  half of the outbound budget and one `all_sockets`.
 - Event arguments above `MaxPayloadBytes` (default 64 KiB) are not copied; `args` is then
   `[name, "[omitted: N bytes]"]`. The same form replaces arguments that the codec cannot nest
   in the admin event.
@@ -397,7 +460,8 @@ about 1000 sockets of browsers. The view of an admin client has at most `MaxSock
   with the room of its ID only.
 - Live updates and events are sent for the sockets of the view only. A socket that connects
   joins the view while it has fewer than `MaxSockets`, otherwise the view becomes truncated.
-  A socket that was left out does not appear before the next synchronization.
+  A socket that was left out does not appear before the next synchronization, which follows
+  an overflow or a new connection of the page.
 - `server_stats` always has the full counts, so the dashboard and the namespace list of a
   truncated view are right.
 
@@ -407,25 +471,43 @@ The state is shown in the `data` of the admin's own socket, on the page of that 
 {"adminView": {"state": "truncated", "shown": 1000, "connected": 5000, "dropped": 0}}
 ```
 
-`state` is `complete`, `truncated` or `stale`, `connected` the number of connected sockets
-of the server and `dropped` the number of records dropped since the connection. The member
-is absent until the view is first truncated or stale, is sent in `all_sockets`, and in
-`socket_updated` before the next `server_stats` after a change. Each admin sees only its own.
+- `state` is `complete` when every connected socket is in the view, `truncated` when some
+  were left out, and `stale` from an overflow to the next `all_sockets`. `shown` is the
+  number of sockets in the view, `connected` the number of connected sockets of the server
+  and `dropped` the number of records dropped since the connection.
+- The member is always sent, `complete` included: the UI displays a later change only of a
+  member that the socket already had when it was listed.
+- It is in the own socket of every `all_sockets`. A `socket_updated` of that socket carries
+  it at once when `state` changes, and before the next `server_stats` when only a number
+  changed.
+- Each admin sees only its own. In the view of another admin the `data` of this socket is
+  `{}`.
+- An `all_sockets` does not reach a page of one socket that is open in the UI. After a
+  synchronization such a page of the own socket still reads `stale`, and that of a socket
+  that is gone still shows it as connected, until the page is opened again. The lists are
+  right at once.
 
 ### Design load
 
-One server with 10 000 connected sockets, eight development clients with 1000 sockets in each
-view, and 1000 records of 1 KiB per second for each client, over polling with a round trip of
-100 ms. Under this load a synchronization completes and no queue overflows: 8 MiB hold more
-than six seconds of it, and one poll carries up to half of the outbound budget, 512 messages.
-Above it the rules of the overflow apply.
+One server with 10 000 connected sockets, eight development clients with the default view of
+1000 sockets, and 1000 records of 1 KiB per second for each client from the sockets of its
+view, over polling with a round trip of 100 ms. Under this load a synchronization completes
+and no queue overflows: 8 MiB hold more than six seconds of it, and one poll carries up to
+half of the outbound budget, 512 messages.
+
+The load includes one burst, a broadcast to all 10 000 sockets. Each queue takes the 1000
+records of its view at once, about 1.2 MiB with their overhead; the other 9000 cost it nothing.
+Only a broadcast that falls between the attachment of a queue and its snapshot reaches the
+queue with all 10 000 records, more than `QueueRecords`: that synchronization is repeated
+after the wait. Above this load the rules of the overflow apply.
 
 ### Rejected options
 
 `Instrument` returns an error, naming the option, when
 
-- a number or duration is negative, `Mode` is unknown, or `Namespace` is `/`;
+- a number or duration is negative, `Mode` is unknown, or the normalized `Namespace` is `/`;
 - both or neither of `Authenticate` and `DisableAuth` are set;
+- the options of the server are already instrumented ([Lifecycle](#lifecycle));
 - `ServerID` is empty and another instrumentation of the process uses the default;
 - in development mode, with the defaults of `socketio.Options` applied:
   `OutboundQueueBytes` is below twice `MaxEventBytes`, so that `all_sockets` would not fit
@@ -444,21 +526,28 @@ mode the worker:
 
 1. sends `session` and `config` and waits in `Socket.Flush`, which returns after the CONNECT
    packet was written: from here on the socket is connected and in every snapshot;
-2. attaches the queue of the client, which starts to collect every observation, and registers
-   the server's observer when this is the first such client;
-3. takes the snapshot, with watermark W and its own socket included;
-4. sends `all_sockets` and the first `server_stats`;
-5. sends the collected records in order without the state changes at or below W, and then
-   the live ones.
+2. attaches the queue of the client, which starts to collect every observation of the
+   server, and registers the server's observer when this is the first such client;
+3. takes the snapshot, with watermark W and its own socket included, and sets the view: from
+   here on the callback queues for this client only what concerns a socket of the view;
+4. sends `all_sockets` and a `server_stats` with an empty `aggregatedEvents`; a socket whose
+   record did not fit leaves the view. The synchronization is now *complete*;
+5. sends the collected records in order, without the state changes at or below W and without
+   the records of sockets outside the view, and then the live ones.
 
 A synchronization after an overflow repeats steps 2 to 5.
+
+The worker sets the view under the lock of the queue and admits in the same step the sockets
+whose connection is already in the queue, while the view has room. The callback admits the
+later ones under that lock. No record of a socket of the view is dropped this way, and none
+of another socket is queued after step 3.
 
 Attaching before the snapshot makes a missed change impossible; dropping at or below W makes
 a repeated one impossible. A repeated `room_joined` would show a socket twice, and a repeated
 `socket_connected` would resurrect one that has ended. Event reports and transport upgrades
-carry no watermark and are always sent: the first only extend the event list, and an upgrade
-is idempotent. Records of one socket are queued in watermark order; those of different
-sockets may not be, so the worker compares each record.
+carry no watermark and are always sent for a socket of the view: the first only extend the
+event list, and an upgrade is idempotent. Records of one socket are queued in watermark
+order; those of different sockets may not be, so the worker compares each record.
 
 The **synchronization boundary** is one read-write lock of the server. Every change of
 observed state holds it for reading, from the change to the return of the observer callbacks;
@@ -468,11 +557,19 @@ observed state holds it for reading, from the change to the return of the observ
   `SetData`. Each change happens under the boundary and, for one socket, also under its own
   lock, in the one function that ROADMAP 2.3 gives it (*Membership and data have one path*),
   so the changes of a socket are ordered. Emitting and dispatching do not take the boundary.
-- The lock order is: lock of the socket, boundary, and under it the lock of the adapter or
-  the locks that `Observer.Notify` takes, which are never held together. A change enters the
-  boundary once, and no other lock is acquired inside it, that of the session included.
-  `Snapshot` needs neither a socket lock nor a namespace or server lock there: under the write
-  lock no writer of that state runs.
+- The lock order is: lock of the socket, boundary, and under it one of three kinds, which are
+  never held together: the lock of the adapter, the locks that `Observer.Notify` takes, and
+  the lock of a registry, which is the set of sockets of a namespace or the set of namespaces
+  of the server. A change enters the boundary once and acquires no lock of another kind
+  inside it, neither that of the session nor that of another socket.
+- A registry lock is innermost. A change takes it inside the boundary, because two changes
+  hold the boundary for reading at the same time; a lookup, such as that of `Deliver` or of
+  an arriving packet, takes it alone. Nothing is locked or called while it is held, so a
+  lookup never waits for a snapshot.
+- `Snapshot` takes no socket lock. It copies at most `limit` references under the registry
+  locks, releases them and then reads the rooms. It never walks the other sockets:
+  `NamespaceInfo.Sockets`, in a snapshot and in `Server.Namespaces`, is a counter of the
+  namespace that changes under the boundary.
 - `Observe`, `stop` and `Snapshot` wait until the running callbacks have returned, and while
   they wait every change of the server waits. They are not called from `Notify` or while
   holding a lock that `Notify` takes.
@@ -494,8 +591,8 @@ observed state holds it for reading, from the change to the return of the observ
 The module keeps the same order. One mutex serializes the arrival of the first development
 client with `Observe` and the departure of the last with `stop`; `Notify` never takes it. The
 list of clients is replaced as a whole and read by `Notify` without a lock, and the lock of
-each queue is held only to append or to take records. The worker holds none of them when it
-calls `Snapshot`.
+each queue is held only to test or change the view and to append or take records. The worker
+holds none of them when it calls `Snapshot`.
 
 A snapshot pauses connects, disconnects, room changes and `SetData` of the whole server while
 it copies the rooms of up to `MaxSockets` sockets. A `Join` or `SetData` that waits for it
@@ -511,10 +608,17 @@ while an admin client is connected, and the observer is registered only while on
 in development mode. Without one, the hooks keep the number of polling sessions and the
 transport of each session, and nothing else.
 
-- One `Instrument` belongs to one server. `Start` returns an error for a server that was not
-  built from the returned options, for a second `Start`, and for a second server built from
-  the same options, whose admin namespace cannot be created. The hooks cannot tell two such
-  servers apart, so until then the counts mix both.
+- One `Instrument` belongs to one server, and one server has one. `Instrument` returns an
+  error for options that an earlier call returned: it recognizes its own factory in
+  `Options.Adapter`. It cannot when a factory of the application wraps that factory. The
+  factory of each instrumentation therefore passes a mark in the context of the factory it
+  calls, and one that finds the mark of another fails, so that no namespace of such a server
+  can be created.
+- `Start` returns an error for a server that was not built from the returned options, after a
+  `Start` that succeeded, and for a second server built from the same options, whose admin
+  namespace cannot be created. The hooks cannot tell two such servers apart, so until then
+  the counts mix both. A `Start` that failed, by its context or by an error of the factory,
+  can be called again ([Admission](#admission)).
 - A worker starts in `OnConnect` and follows `Socket.Context`, not `OnDisconnect`. Both report
   every end after an `OnConnect` that returned nil, one before the CONNECT ack included, but
   `OnDisconnect` runs only after the command that is running has returned.
@@ -637,13 +741,15 @@ type SocketSnapshot struct {
 // holding a lock that Notify takes.
 func (s *Server) Snapshot(limit int, include ...*Socket) Snapshot
 
-// NamespaceInfo describes a registered namespace; Sockets counts its connected sockets.
+// NamespaceInfo describes a registered namespace. Sockets is the number of its connected
+// sockets, read from a counter.
 type NamespaceInfo struct {
 	Name    string
 	Sockets int
 }
 
-func (s *Server) Namespaces() []NamespaceInfo // sorted by name
+// Namespaces returns every registered namespace, sorted by name. It walks no sockets.
+func (s *Server) Namespaces() []NamespaceInfo
 
 // Snapshot encodes the handshake and the current data as LocalSockets.Snapshot does. It
 // works after the socket ended too, with no rooms.
@@ -689,9 +795,9 @@ type LocalCommander interface {
 }
 ```
 
-`MemoryAdapter` is declared by stage B3, the others by B1 and B2. `Instrument` relies on ROADMAP
-2.2, *Registration in the factory*: what the wrapped factory registers on the namespace it
-receives is in force for the first CONNECT.
+`MemoryAdapter` is declared by stage B3, the others by B1 and B2. `Instrument` relies on
+ROADMAP 2.2, *Registration in the factory*: what the factory of the module registers on the
+namespace it receives is in force for the first CONNECT.
 
 **Command semantics.**
 
@@ -728,7 +834,7 @@ atomic load per event and no allocation, and one uncontended read lock per state
 | `Observe` and `Snapshot` separate | one observer serves many admins; observing first and comparing watermarks gives the guarantee of an atomic pair |
 | `Rooms` at the connection and at the end | one record for each; a rejected CONNECT leaves no trace |
 | `Socket` in the observation and the snapshot, encoded later | encoding calls `MarshalJSON` of the application, which must not run under a lock, and one encoded socket at a time bounds the memory |
-| `limit` and `include` of `Snapshot` | the pause and the memory follow the view, not the server; the admin's own socket is always in it |
+| `limit` and `include` of `Snapshot`, counters for `NamespaceInfo.Sockets` | the pause and the memory follow the view, not the server; the admin's own socket is always in it |
 | `Packet` borrowed | its `Data` is the wire form of `args`; the server copies nothing for observers |
 | `Watermark` is a number per server | comparable and encodable; the module adds `serverId` |
 | `Namespaces` beside `Snapshot` | production mode needs the counts every two seconds, not the sockets, and it takes no write lock |
@@ -745,7 +851,7 @@ atomic load per event and no allocation, and one uncontended read lock per state
 | --- | --- |
 | `rawConnection`, sessions by transport | `engineio.Hooks.SessionOpen` |
 | `rawDisconnection`, sessions by transport | `engineio.Hooks.SessionClose` |
-| transport of a session, `socket_updated` with `transport` | `engineio.Hooks.UpgradeEnd` without an error; the module maps the SID to the sockets it knows from observations |
+| transport of a session, `socket_updated` with `transport` | `engineio.Hooks.UpgradeEnd` without an error; the module maps the SID to the sockets of each view, those that came with the snapshot and those that connected later |
 | packet and byte counts | `engineio.Hooks.PacketRead` and `PacketWrite`, `PacketInfo.Bytes` of MESSAGE packets |
 | `clientsCount` | `Server.Count` |
 
@@ -783,15 +889,16 @@ package admin
 
 // Instrument returns a copy of opts for one call of NewServer, with the hooks of the module
 // chained after its own, its adapter factory wrapped and the admin namespace excluded from
-// packet previews. It validates both arguments and
-// starts nothing.
+// packet previews. It validates both arguments and starts nothing. Options that Instrument
+// returned are not instrumented again: it returns an error for them.
 func Instrument(opts socketio.Options, cfg Options) (socketio.Options, *Admin, error)
 
 type Admin struct{ /* unexported */ }
 
 // Start creates the admin namespace of srv and admits clients. It fails when NewServer did
-// not build srv from the options that Instrument returned, or when it was called before.
-// ctx bounds the creation of the namespace.
+// not build srv from the options that Instrument returned, or when an earlier call
+// succeeded; after a failure it can be called again. ctx bounds the creation of the
+// namespace.
 func (a *Admin) Start(ctx context.Context, srv *socketio.Server) error
 
 // Close ends the admin clients, rejects later ones and waits until no goroutine of the
@@ -809,7 +916,7 @@ const (
 // Options configures the instrumentation. Zero selects the default of a field; a negative
 // number is an error.
 type Options struct {
-	Namespace string // "/admin"
+	Namespace string // "/admin"; a name without a leading slash gets one
 	ServerID  string // the host name; must differ between servers and survive a restart
 
 	Authenticate AuthFunc // required unless DisableAuth is true
@@ -836,11 +943,15 @@ func DefaultRedactNames() []string
 
 // AuthFunc reports whether the credentials are valid; neither is empty. It must take the same
 // time for an unknown username as for a wrong password. ctx ends before
-// socketio.Options.ConnectTimeout; a later result is ignored.
+// socketio.Options.ConnectTimeout, and a result that comes after its end is a failure. An
+// AuthFunc must return when ctx ends: until it returns it holds one of the CONNECT slots
+// of its session (socketio.Options.MaxConcurrentConnects).
 type AuthFunc func(ctx context.Context, username, password string) (bool, error)
 
 // BasicAuth accepts one username with a bcrypt hash of its password. At most four checks of
-// the returned AuthFunc run at once.
+// the returned AuthFunc run at once; the others wait and return when ctx ends. A check does
+// not start bcrypt, which cannot be interrupted, when less than two seconds of ctx are
+// left, or less than half of what ctx had at the call when that was below four seconds.
 func BasicAuth(username string, bcryptHash []byte) (AuthFunc, error)
 
 // SessionStore keeps login sessions. Implementations are safe for concurrent use and honour
@@ -873,6 +984,8 @@ func (s *MemorySessionStore) Clear()
 | `RedactNames` beside two functions | the common case needs no JSON editing |
 | no option for proxy headers | the address is for display and matches the UI's reference |
 | `MaxSockets` and `MaxDevelopmentClients` | memory and the pause of a snapshot do not grow with the server or with the number of open pages |
+| `Instrument` recognizes its factory by the function, with no list of servers in the process | a function value has no identity to compare, but its code address (`reflect.Value.Pointer`) is that of the module; nothing has to be released when a server ends |
+| `BasicAuth` does not start a late bcrypt | an answer after `ConnectTimeout` is not `invalid credentials`, and the UI then opens no login dialog |
 
 ## Verification
 
@@ -881,11 +994,16 @@ Stage 5L-B adds these tests to those of its table in [ROADMAP.md](ROADMAP.md); a
 
 | Subject | Stage | Test |
 | --- | --- | --- |
-| admission | B3 | clients send CONNECT without credentials and a command while the application creates the namespace and `Start` runs: none is accepted and no command runs |
-| boundary | B1, B4 | the last observer (B1) or development client (B4) leaves and the first one arrives, repeatedly, while sockets connect, join, leave and end: no deadlock, no duplicate, no missed change |
-| pause | B1 | `BenchmarkServerSnapshot`: `Server.Snapshot(1000)` with 1000, 10 000 and 100 000 connected sockets of three rooms, reporting its duration and the longest `Join` meanwhile |
-| convergence | B4 | the [design load](#design-load), whose sockets exceed `QueueRecords`: the synchronization completes without an overflow |
-| overload | B4 | ten times the event rate: the waits grow to 60 s, memory stays within the bounds, and the view is right after the load ends |
-| truncation | B4 | more sockets than `MaxSockets`: live updates only for the view, the own socket in it, the full counts in `server_stats` |
-| fixtures | B3, B4 | [Comparison with the fixtures](#comparison-with-the-fixtures); commands with wrong arguments, `AllowCommands` with an adapter without `SocketCommander` and every rejected option have tests without a fixture |
-| browser | B5 | the pinned UI: the admin is the only client, then an application client connects and both namespaces can be selected; a truncated and a stale view; a second `all_sockets` on one connection; a restart with the default server ID, after which the totals are those of one server; a refused client; page load before and after a restart |
+| admission | B3 | `TestAdmission`: clients send CONNECT without credentials and a command while the application creates the namespace and `Start` runs: none is accepted and no command runs. The middleware of the module runs before one that the factory of the application registers, whose registration of `OnConnect` fails as a duplicate |
+| factory | B3 | `TestFactoryRetry`: the factory of the application fails once and then succeeds: the first `Start` returns its error, the second admits clients, and no adapter stays open. A `Start` whose context ended while the factory ran succeeds when it is called again. `Namespace: "admin"` gives `/admin`. `TestInstrumentTwice`: `Instrument` on instrumented options returns an error; with a factory of the application between the two, `Server.Namespace` does |
+| login | B3 | `TestLoginDeadline`: an `AuthFunc` that waits for its context is answered with `invalid credentials` one second before `ConnectTimeout`; one that ignores it keeps its slot, and the fifth CONNECT of its session waits. A login with an empty or missing password never reaches `Authenticate`. A `BasicAuth` check whose turn comes too late does not run bcrypt |
+| statistics | B3 | `TestStatsTimer`, on a clock that the test controls: the `server_stats` that follows an admission has an empty `aggregatedEvents`; the next ones are two seconds apart, with none between them; a second client gets the same counts; none is sent after the last client left |
+| boundary | B1, B4 | the last observer (B1, `TestObserverChurn`) or development client (B4, `TestClientChurn`) leaves and the first one arrives, repeatedly, while sockets connect, join, leave and end: no deadlock, no duplicate, no missed change |
+| pause | B1 | `BenchmarkServerSnapshot`: `Server.Snapshot(1000)` with 1000, 10 000 and 100 000 connected sockets of three rooms, reporting its duration and the longest `Join` meanwhile; the duration does not grow with the server |
+| convergence | B4 | `TestDesignLoad`: the [design load](#design-load), whose sockets exceed `QueueRecords`: the synchronization completes without an overflow. A broadcast to all its sockets after that gives each client the 1000 `event_sent` of its view and no overflow |
+| overload | B4 | `TestOverload`: ten times the event rate. The waits grow to 60 s and stay there while the load lasts, memory stays within the bounds, and the view is right after the load ends; 60 s after that synchronization an overflow waits 1 s again. The waits run on a clock that the test controls, `testing/synctest` or an unexported hook of the package; there is no exported option for it |
+| truncation | B4 | `TestTruncatedView`: more sockets than `MaxSockets`: live updates and transport upgrades only for the view, the own socket in it, the full counts in `server_stats`; `adminView` in every `all_sockets`, in a `socket_updated` at once for a new `state` and before the next `server_stats` for a new number, and `{}` for the socket of another admin |
+| limits | B4 | `TestCommandTimeout`: a command over more sockets than it can handle in `CommandTimeout` stops, what was applied is reported and one WARN record is written. `TestOmittedArguments`: arguments above `MaxPayloadBytes` arrive as `[name, "[omitted: N bytes]"]`. `TestLargeRecord`: a socket record above half of `MaxEventBytes` is sent without `headers`, `query`, `url` and `data`, and one that is still too large is left out |
+| clients | B4 | `TestDevelopmentClients`: the client above `MaxDevelopmentClients` is refused with `too many admin clients`; the place of a lost connection is free once its session has ended. `TestStalledClient`: a client that stops reading during a write ends with `transport error` after `WriteTimeout`, one that only stops polling with `ping timeout`; no application socket waits for either |
+| fixtures | B3, B4 | `TestFixtures`, [Comparison with the fixtures](#comparison-with-the-fixtures). B3: every step of `authentication` and `production-read-only`, without the `namespaces` of `server_stats`. B4: every step of all six scenarios, `namespaces` included. Without a fixture: in B3 every rejected option that does not concern development mode; in B4 the others, commands with wrong arguments and `AllowCommands` with an adapter without `SocketCommander` |
+| browser | B5 | the pinned UI: the admin is the only client, then an application client connects and both namespaces can be selected; a truncated and a stale view, whose mark changes on the open page of the own socket; a second `all_sockets` on one connection, after which the lists are right; a restart with the default server ID and the same namespaces, after which the totals are those of one server; a refused client; page load before and after a restart |
