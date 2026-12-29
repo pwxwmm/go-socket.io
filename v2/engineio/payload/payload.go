@@ -85,7 +85,8 @@ func (p *Payload) SetWriteLimit(n int) {
 // If Close called when FeedIn, it returns io.EOF.
 // If the payload fails when FeedIn, a body received in full stays readable: NextReader
 // returns its packets before the failure. FeedIn returns nil once they are read, or the
-// failure when Close drops them.
+// error that ended the payload when Close comes first. Close drops a body that NextReader has
+// not started to return; the packets of a started one stay readable.
 // If have Pause-ed when FeedIn, it returns ErrPaused.
 // If NextReader has timeout, it returns ErrTimeout.
 // If the body exceeds the read limit, it returns an error wrapping ErrTooLarge;

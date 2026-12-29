@@ -157,8 +157,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   measure throughput, and a run is shorter than the ping interval.
 
   FINAL figures of roadmap 2.1, with the Engine.IO v4 handshake, the server heartbeat and
-  `WriteTimeout`: the library code of `463ca46` (`gobwas/ws` v1.5.0), same machine and
-  command, macOS 26.7.3 (Darwin 25.6.0), Go 1.26.0, load average 2.0-3.7. Three runs gave
+  `WriteTimeout`: the library code of `463ca46` (`gobwas/ws` v1.5.0; the later changes of this
+  stage touch only polling and the upgrade, which the benchmark does not use), same machine
+  and command, macOS 26.7.3 (Darwin 25.6.0), Go 1.26.0, load average 2.0-3.7. Three runs gave
   server RSS after 10000 sessions of 115.7, 116.1 and 118.4 MiB (13.5-13.7 MiB before the
   first session; 10709, 10740 and 10984 B per session), 10006 server goroutines (6 before,
   1.00 per session) and a connect phase of 441, 464 and 457 ms (44.1, 46.4 and 45.7 us per

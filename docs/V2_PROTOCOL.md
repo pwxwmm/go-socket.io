@@ -90,7 +90,7 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   poll ends the session with reason `transport error` (`poll connection closed prematurely`),
   as does any other cancellation of the request context. A POST received in full before such a
   failure is still delivered, also during an upgrade, unless the session closes before the
-  application has read it, as the next `PING` closes it: the POST then gets HTTP 400. When the
+  application has read it (the next `PING` closes it); the POST then gets HTTP 400. When the
   deadline of the request context passes, a waiting poll is answered with `NOOP` and the session
   goes on; a middleware that answers the request itself at that deadline, such as
   `http.TimeoutHandler`, sends its own answer instead. A close
@@ -181,6 +181,9 @@ server->>server: close old conn
   closed and the session stays on polling, which was never paused. If the
   session closes during the upgrade (for example on a ping timeout), the session ends with
   both its polling connection and the websocket connection closed, and it is not switched.
+  `UPGRADE` does not switch a session whose polling connection has failed, for example through
+  an overlapping poll: the websocket connection is closed, and the application reads what was
+  received in full, then the failure.
 
   A session upgrades at most once. The server reserves the upgrade before the websocket
   transport hijacks the request, and returns the reservation when the upgrade does not switch
