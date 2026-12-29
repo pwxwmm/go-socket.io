@@ -43,7 +43,7 @@ func TestEngineIOProtocol(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", "node_modules/mocha/bin/mocha.js",
-		"--require", "./node-imports.js", "--forbid-only", "--forbid-pending", "test-suite.js")
+		"--require", "./node-imports.js", "--reporter", "./reporter.cjs", "--forbid-only", "--forbid-pending", "test-suite.js")
 	cmd.Dir = "testdata/engine.io"
 	cmd.Env = append(cmd.Environ(), "ENGINE_IO_HOST="+ts.Listener.Addr().String())
 	out, err := cmd.CombinedOutput()

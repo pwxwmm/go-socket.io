@@ -22,16 +22,17 @@ globalThis.fetch = async (url, options) => {
 globalThis.WebSocket = class extends NodeWebSocket {
   constructor(url) {
     super(rebase(url));
-    this.on("error", () => {});
+    this.on("error", (error) => {
+      if (!error.message.startsWith("Unexpected server response")) throw error;
+    });
   }
 };
 globalThis.chai = chai;
 
 // The outcome of these tests depends on time or order the server does not control: a poll
 // sent within a millisecond or two of the ping timeout, and a poll sent on another TCP
-// connection than the UPGRADE or just before the CLOSE. Every other test runs once.
+// connection just after the UPGRADE. Every other test runs once.
 const retried = new Set([
-  "HTTP long-polling forcefully closes the session",
   "HTTP long-polling closes the session upon ping timeout",
   "upgrade ignores HTTP requests with same sid after upgrade",
 ]);
@@ -40,6 +41,5 @@ export const mochaHooks = {
   beforeEach() {
     const test = this.currentTest;
     if (retried.has(`${test.parent.title} ${test.title}`)) test.retries(5);
-    if (test.currentRetry() > 0) console.log(`retry ${test.currentRetry()}: ${test.title}`);
   },
 };
