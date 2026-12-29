@@ -1,8 +1,11 @@
 package session
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"io"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -88,12 +91,73 @@ func TestSessionWriteBatchUpgrade(t *testing.T) {
 	})
 }
 
+// TestSessionWriteBatchType: a packet that is no MESSAGE is an invalid message. Those before it
+// are written, on polling and after an upgrade, and the session stays open.
+func TestSessionWriteBatchType(t *testing.T) {
+	message := payload.Packet{Frame: frame.String, Type: packet.MESSAGE, Data: []byte("a")}
+	for _, pt := range []packet.Type{packet.OPEN, packet.CLOSE, packet.PING, packet.PONG, packet.UPGRADE, packet.NOOP} {
+		for _, upgraded := range []bool{false, true} {
+			t.Run(fmt.Sprintf("type %d/upgraded %v", pt, upgraded), func(t *testing.T) {
+				var written []payload.Packet
+				p := payload.New(0, 0)
+				next := newPeerConn()
+				var s *Session
+				conn := &payloadPeer{newPeerConn(), p, func(packets []payload.Packet) {
+					written = packets
+					if upgraded {
+						s.switchTransport("websocket", next)
+						_ = p.Close()
+					}
+				}}
+				s = newTestSession(t, conn, "polling")
+				var body bytes.Buffer
+				flushed := make(chan error, 1)
+				go func() { flushed <- p.FlushOut(&body) }()
+				n, err := s.WriteBatch(func() []payload.Packet {
+					return []payload.Packet{message, {Frame: frame.String, Type: pt}, message}
+				})
+				require.ErrorIs(t, err, payload.ErrInvalidPayload)
+				require.Equal(t, 1, n)
+				require.Equal(t, []payload.Packet{message}, written)
+				if upgraded {
+					require.Equal(t, writtenPacket{ft: frame.String, pt: packet.MESSAGE, data: "a"}, next.receive(t))
+					require.Empty(t, next.out)
+				} else {
+					require.NoError(t, <-flushed)
+					require.Equal(t, "4a", body.String())
+					require.False(t, p.Closed())
+				}
+				require.False(t, s.isClosed())
+				require.Nil(t, s.cause.Load())
+			})
+		}
+	}
+}
+
+// payloadPeer is a peerConn that writes batches to a payload; taken sees what the session hands
+// over before the payload does.
+type payloadPeer struct {
+	*peerConn
+	p     *payload.Payload
+	taken func([]payload.Packet)
+}
+
+func (c *payloadPeer) WriteBatch(take func() []payload.Packet) (int, error) {
+	return c.p.WriteBatch(func() []payload.Packet {
+		packets := take()
+		c.taken(packets)
+		return packets
+	})
+}
+
 // TestSessionWriteBatchFails: a failed batch gives the caller the error and the number of
 // messages written, and the session the close reason of a failed write.
 func TestSessionWriteBatchFails(t *testing.T) {
 	old := &batchPeer{newPeerConn(), false, 2, errWriteFailed, func() {}}
 	s := newTestSession(t, old, "polling")
-	n, err := s.WriteBatch(func() []payload.Packet { return make([]payload.Packet, 3) })
+	n, err := s.WriteBatch(func() []payload.Packet {
+		return slices.Repeat([]payload.Packet{{Type: packet.MESSAGE}}, 3)
+	})
 	require.Equal(t, 2, n)
 	require.Equal(t, errWriteFailed, err)
 	require.Equal(t, reasonTransportError, s.cause.Load().reason)

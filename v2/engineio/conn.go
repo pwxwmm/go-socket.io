@@ -40,8 +40,8 @@ type BatchWriter interface {
 	// WriteBatch waits until the client polls, calls take once and sends the messages that
 	// take returns, in order and with no other message between them, in the response to that
 	// poll. It returns once they are written. take runs while the poll waits, so it must not
-	// block; it may return no messages. Every packet must be of type MESSAGE. Its Data must not
-	// change until WriteBatch returns; then the caller can reuse it, whatever the result.
+	// block; it may return no messages. Their Data must not change until WriteBatch returns;
+	// then the caller can reuse it, whatever the result.
 	//
 	// On a transport that sends each message on its own, as websocket does, WriteBatch
 	// returns errors.ErrUnsupported itself and does not call take; the caller then uses
@@ -53,6 +53,11 @@ type BatchWriter interface {
 	// client can have received more than n messages only when the session ended during the write
 	// of the response: a part of them when the write failed, or all when the session was closed,
 	// because WriteBatch then returns without the result of the write, as a writer does.
+	//
+	// Every packet must be of type MESSAGE; another type, the zero value included, gives an
+	// error that matches payload.ErrInvalidPayload. A message that the transport cannot carry,
+	// such as text that is not valid UTF-8, gives the error of a writer. Neither ends the
+	// session: the caller can go on with the messages after it.
 	//
 	// An upgrade to another transport is no error: the messages that were not written before it
 	// are sent on the new transport, one after another, where a message of another goroutine can

@@ -410,6 +410,8 @@ peer against the WebSocket transport when its dependencies are installed.
     have received more: a part of a response whose write failed, or all of one that a close
     overtook, because `WriteBatch` returns at once then, as a single writer does;
   - reads the data of the messages only until it returns, whatever the result;
+  - takes only packets of type MESSAGE: another type is an invalid message, with an error that
+    matches `payload.ErrInvalidPayload`, and does not end the session;
   - treats an upgrade as no failure: the messages not written on polling go out on websocket,
     one after another, and none is lost or sent twice. There a message of another goroutine can
     come between two of them, as between two `NextWriter` calls, so a caller with binary groups

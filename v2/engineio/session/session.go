@@ -350,6 +350,7 @@ type batchWriter interface {
 // WriteBatch implements engineio.BatchWriter.
 func (s *Session) WriteBatch(take func() []payload.Packet) (n int, err error) {
 	var rest []payload.Packet // taken and not written
+	var invalid error         // that of the first packet that is no MESSAGE; rest ends before it
 	taken := false
 	for {
 		s.upgradeLocker.RLock()
@@ -362,17 +363,21 @@ func (s *Session) WriteBatch(take func() []payload.Packet) (n int, err error) {
 		}
 		if !ok { // an upgrade came between: conn writes the rest one after another
 			written, err := s.writeEach(rest)
+			if err == nil {
+				err = invalid
+			}
 			return n + written, err
 		}
 		written, err := b.WriteBatch(func() []payload.Packet {
 			if !taken {
-				rest, taken = take(), true
+				rest, invalid = messagesOf(take())
+				taken = true
 			}
 			return rest
 		})
 		n, rest = n+written, rest[written:]
 		if err == nil {
-			return n, nil
+			return n, invalid
 		}
 		// See nextWriter: conn is paused, or was replaced after the pause.
 		if op, ok := err.(payload.Error); ok && op.Temporary() || s.replaced(conn) {
@@ -380,6 +385,17 @@ func (s *Session) WriteBatch(take func() []payload.Packet) (n int, err error) {
 		}
 		return n, s.failWrite(err)
 	}
+}
+
+// messagesOf returns the packets before the first one that is no MESSAGE, and the error of that
+// one: another type would act on the session of the client.
+func messagesOf(packets []payload.Packet) ([]payload.Packet, error) {
+	for i, p := range packets {
+		if p.Type != packet.MESSAGE {
+			return packets[:i], fmt.Errorf("%w: packet of type %d in a batch", payload.ErrInvalidPayload, p.Type)
+		}
+	}
+	return packets, nil
 }
 
 // writeEach writes packets one after another and returns how many it wrote.
