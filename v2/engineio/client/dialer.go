@@ -45,16 +45,21 @@ type Dialer struct {
 	// polling connections included. Dial reads it once, so a later change applies to later
 	// calls. nil means logger.Log, which writes to the slog.Default() of the time of the
 	// record. It chooses the sink only: package logger owns the level, and says on which
-	// goroutines a handler runs. The Transports are not changed.
+	// goroutines a handler runs. The Transports are not changed. A record leaves out
+	// the user information and the query of a URL.
 	Logger *slog.Logger
 }
+
+// errInvalidURL stands for the error of url.Parse in the log: its text quotes parts of the
+// URL, a password included. The caller of Dial gets the error itself.
+var errInvalidURL = errors.New("invalid URL")
 
 // Dial returns a connection which dials to url with requestHeader.
 func (d *Dialer) Dial(urlStr string, requestHeader http.Header) (engineio.Conn, error) {
 	log := logger.Wrap(d.Logger)
 	u, err := url.Parse(urlStr)
 	if err != nil {
-		log.Debug("engineio: parse url failed", "err", err)
+		log.Debug("engineio: parse url failed", "err", errInvalidURL)
 
 		return nil, err
 	}
@@ -177,6 +182,6 @@ func dialFailed(log *slog.Logger, i int, name string, err error) {
 		level = slog.LevelDebug
 	}
 	if log.Enabled(context.Background(), level) {
-		log.Log(context.Background(), level, "engineio: transport dial failed", "transport", name, "err", err)
+		log.Log(context.Background(), level, "engineio: transport dial failed", "transport", name, "err", internal.LogErr(err))
 	}
 }

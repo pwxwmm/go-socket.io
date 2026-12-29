@@ -2,10 +2,14 @@ package engineio_test
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -280,3 +284,68 @@ func TestInstanceLoggerHandler(t *testing.T) {
 		logger.Level.Set(logger.LevelUnset)
 	}
 }
+
+// TestInstanceLoggerSecrets: no record of a server or a client has the payload, a cookie, the
+// Authorization header or the credentials of a URL, at any level.
+func TestInstanceLoggerSecrets(t *testing.T) {
+	const secret = "s3cret"
+	rec := logtest.NewRecorder()
+	header := http.Header{"Cookie": {"session=" + secret}, "Authorization": {"Bearer " + secret}}
+	f := serve(t, &engineio.Options{Logger: slog.New(rec)})
+	do := func(method, query, body string) {
+		req, err := http.NewRequest(method, f.url+"/?token="+secret+"&"+query, strings.NewReader(body))
+		require.NoError(t, err)
+		req.Header = header.Clone()
+		req.Header.Set("Content-Type", "text/plain; charset=UTF-8")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+	}
+	conn := f.openPolling(t)
+	do(http.MethodGet, "EIO=3", "")
+	do(http.MethodPut, "EIO=4&transport=polling&sid="+conn.ID(), secret)
+	do(http.MethodPost, "EIO=4&transport=polling&sid="+conn.ID(), secret) // malformed
+	require.Error(t, readAll(conn))
+	do(http.MethodGet, "EIO=4&transport=polling&sid="+conn.ID(), "")
+	do(http.MethodGet, "EIO=4&transport=websocket", "")
+	rec.Wait(t, "engineio: session close")
+
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("transport") == "polling" {
+			w.Header().Set("Location", "http://127.0.0.1:1/?token="+secret+"%zz")
+		}
+		w.Header().Set("Set-Cookie", "session="+secret)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer redirect.Close()
+	l, err := net.Listen("tcp", "127.0.0.1:0") // an address that refuses connections
+	require.NoError(t, err)
+	refused := l.Addr().String()
+	require.NoError(t, l.Close())
+	for _, tr := range []transport.Transport{polling.Default, websocket.Default, failingDial{
+		fmt.Errorf("invalid proxy address %q", "user:"+secret+"@proxy")}} {
+		d := client.Dialer{Logger: slog.New(rec), Transports: []transport.Transport{tr, tr}} // WARN and DEBUG
+		for _, target := range []string{
+			"http://user:" + secret + "@" + refused + "/?token=" + secret,
+			redirect.URL + "/?token=" + secret,
+			"http://user:" + secret + "/x@host/",
+			"http://user:pass@[" + secret,
+		} {
+			_, err := d.Dial(target, header)
+			require.Error(t, err)
+		}
+	}
+	require.NotEmpty(t, rec.Find("engineio: transport dial failed"))
+	for _, m := range rec.Find("") {
+		require.NotContains(t, fmt.Sprint(m), secret)
+	}
+}
+
+// failingDial is a transport of an application whose Dial fails with err.
+type failingDial struct{ err error }
+
+func (failingDial) Name() string { return "failing" }
+func (failingDial) Accept(http.ResponseWriter, *http.Request) (transport.Conn, error) {
+	return nil, errors.ErrUnsupported
+}
+func (d failingDial) Dial(*url.URL, http.Header) (transport.Conn, error) { return nil, d.err }

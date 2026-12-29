@@ -211,6 +211,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `engineio: session close` record is written after the connection is closed, and a concurrent
   `Close`, or a `NextReader` that fails because of the close, can return before it. A record
   whose level is off costs no allocation.
+- The records of `client.Dialer` and of its clients leave out the user information, the query
+  and the fragment of a URL, and `engineio: parse url failed` has no detail; the errors
+  returned to the caller are unchanged.
 - The default of `Options.OutboundQueueGroups` is 1024 (was 64): everything emitted within
   one poll round trip has to fit into the queue. The queue itself does not exist yet: the
   server has no sessions.

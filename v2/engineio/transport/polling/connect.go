@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
@@ -76,10 +77,10 @@ func (c *clientConn) logFailed(op string, err error) {
 	}
 }
 
-// debug logs the error of a request.
+// debug logs the error of a request, whose text can hold the URL.
 func (c *clientConn) debug(msg string, err error) {
 	if c.log.Enabled(context.Background(), slog.LevelDebug) {
-		c.log.Debug(msg, "err", err)
+		c.log.Debug(msg, "err", internal.LogErr(err))
 	}
 }
 

@@ -93,7 +93,14 @@
 //   - type: the packet type
 //   - value: an invalid setting, such as SOCKETIO_LOG_LEVEL
 //
-// No record carries packet payloads.
+// No record carries packet payloads, headers, cookies or the query of a request.
+// The user information, query and fragment of a URL are left out of err in the
+// records of a client, and the record of a URL that does not parse has no detail.
+// Text that the peer or the application chose can appear in transport, for a request
+// rejected because of its transport or protocol version, the name as the client sent
+// it; in remote_addr; and in err: the status line of a server that refuses a client,
+// names in its TLS certificate, and the error of a RequestChecker or a transport of the
+// application. sid identifies a session to the server for as long as the session is open.
 package logger
 
 import (
