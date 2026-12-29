@@ -1,52 +1,274 @@
-// Package socketio is the v2 API skeleton of a Socket.IO server for Go: the typed
-// event descriptors, the Server, Namespace and Socket model, the Adapter contract,
-// the observer hooks and the options, as declarations only.
+// Package socketio is the v2 API of a Socket.IO server for Go: the typed event
+// descriptors, the Server, Namespace and Socket model, the Adapter contract, the
+// observer hooks and the options.
 //
-// The skeleton has no runtime. Every operation that would register a handler,
-// authenticate, connect, send, acknowledge, join a room or close returns
-// ErrNotImplemented, and NewServer returns no server. The runtime is added by the
-// stages listed in docs/ROADMAP.md (2.1 to 2.4). The v1 server, with the reflection
-// based API, is the repository-root module github.com/sshaplygin/go-socket.io.
+// The runtime is being added by the stages listed in docs/ROADMAP.md (2.1 to 2.4). A
+// Server creates namespaces, owns their adapters and shuts both down. It accepts no
+// client yet: every operation that would register a handler, authenticate, connect,
+// send, acknowledge or join a room returns ErrNotImplemented. The v1 server, with the
+// reflection based API, is the repository-root module
+// github.com/sshaplygin/go-socket.io.
 package socketio
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"strings"
+	"sync"
 )
 
-// Server owns the namespaces and the Engine.IO sessions. The skeleton holds neither.
-type Server struct{}
+// Server owns the namespaces and their adapters. NewServer creates one; the zero value
+// serves nothing and behaves as a server that was shut down. The methods are safe for
+// concurrent use.
+type Server struct {
+	opts Options // normalized, Adapter set
+
+	ctx    context.Context // of adapter factories; cancelled when shutdown begins
+	cancel context.CancelFunc
+
+	mu         sync.Mutex
+	closing    bool
+	namespaces map[string]*creation // nil only in the zero Server
+	closeErrs  []error              // of Adapter.Close
+
+	workers  sync.WaitGroup // creations; Add only under mu while closing is false
+	teardown sync.Once
+}
+
+// creation is a namespace being created or, once ready is closed, its outcome: nsp when
+// it is registered, else err. nsp is written under Server.mu, err before ready is closed.
+type creation struct {
+	ready chan struct{}
+	nsp   *Namespace
+	err   error
+}
 
 // NewServer validates opts and returns a server. It creates no namespace, "/"
 // included: a CONNECT to a namespace the application has not created with
-// Server.Namespace is unknown. The skeleton returns a nil server and
-// ErrNotImplemented.
-func NewServer(opts Options) (*Server, error) { return nil, ErrNotImplemented }
-
-// Namespace is the creating call. It returns the namespace called name, creating it
-// with Options.Adapter on first use. Once shutdown has begun it returns an error
-// matching ErrNamespaceClosed; a registered namespace is returned without calling the
-// factory; a creation in progress is waited for; ctx bounds only the caller's wait,
-// not the creation. The ordering rules are in docs/ROADMAP.md, section 2.2
-// (Readiness). The skeleton returns a nil namespace and ErrNotImplemented.
-func (*Server) Namespace(ctx context.Context, name string) (*Namespace, error) {
-	return nil, ErrNotImplemented
+// Server.Namespace is unknown. The caller ends the server with Shutdown or Close.
+func NewServer(opts Options) (*Server, error) {
+	o, err := opts.Normalize()
+	if err != nil {
+		return nil, err
+	}
+	if o.Adapter == nil {
+		o.Adapter = memoryAdapterFactory
+	}
+	s := &Server{opts: o, namespaces: make(map[string]*creation)}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	return s, nil
 }
 
-// Shutdown rejects new work, drains queued outbound messages until ctx ends and then
-// closes transports and owned adapters. It is idempotent. The skeleton always returns
-// ErrNotImplemented.
-func (*Server) Shutdown(context.Context) error { return ErrNotImplemented }
+// Namespace is the creating call. It returns the namespace called name, creating it with
+// Options.Adapter on first use. "" is "/", and a name without the leading slash gets one.
+//
+// A registered namespace is returned whatever the state of ctx. A creation in progress is
+// waited for, so concurrent calls for one name call the factory once and get the same
+// namespace. When the factory fails, the error wraps its error and names the namespace,
+// nothing is registered and a later call tries again.
+//
+// ctx bounds only the caller's wait: when it ends first, the call returns ctx.Err(), the
+// creation goes on and its namespace is registered for a later call. A ctx that has
+// already ended starts no creation.
+//
+// Once Shutdown or Close has begun, a call returns an error that matches
+// ErrNamespaceClosed, also for a registered namespace, and ctx.Err() too when ctx has
+// ended. A creation in progress at that moment registers nothing: the server closes the
+// adapter the factory returns, before the waiting calls return. The ordering rules are in
+// docs/ROADMAP.md, section 2.2 (Readiness).
+func (s *Server) Namespace(ctx context.Context, name string) (*Namespace, error) {
+	if s == nil || s.namespaces == nil {
+		return nil, ErrNamespaceClosed
+	}
+	if !strings.HasPrefix(name, "/") {
+		name = "/" + name
+	}
+	ended := ctx.Err()
+	c := s.creation(name, ended == nil)
+	if c == nil {
+		return nil, s.refusal(ctx, ended)
+	}
+	select {
+	case <-c.ready: // first alone: a registered namespace is returned even if ctx has ended
+	default:
+		select {
+		case <-c.ready:
+		case <-ctx.Done():
+			return nil, s.refusal(ctx, ctx.Err())
+		}
+	}
+	if c.err != nil {
+		return nil, s.refusal(ctx, c.err)
+	}
+	return c.nsp, nil
+}
 
-// Close aborts immediately without draining. The skeleton always returns
-// ErrNotImplemented.
-func (*Server) Close() error { return ErrNotImplemented }
+// creation returns the creation of the namespace called name, starting it when there is
+// none and start is set. It returns nil once shutdown has begun, or when there is none.
+func (s *Server) creation(name string, start bool) *creation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing {
+		return nil
+	}
+	c := s.namespaces[name]
+	if c == nil && start {
+		c = &creation{ready: make(chan struct{})}
+		s.namespaces[name] = c
+		s.workers.Add(1)
+		go s.create(c, name)
+	}
+	return c
+}
+
+// refusal completes err, the reason why Namespace returns no namespace: once shutdown has
+// begun the result also matches ErrNamespaceClosed, and ctx.Err() when ctx has ended.
+func (s *Server) refusal(ctx context.Context, err error) error {
+	s.mu.Lock()
+	closing := s.closing
+	s.mu.Unlock()
+	if !closing {
+		return err
+	}
+	if !errors.Is(err, ErrNamespaceClosed) {
+		err = errors.Join(ErrNamespaceClosed, err)
+	}
+	if ended := ctx.Err(); ended != nil && !errors.Is(err, ended) {
+		err = errors.Join(err, ended)
+	}
+	return err
+}
+
+// create calls the adapter factory and settles c. Whether the adapter is registered or
+// closed is decided under the lock that sets closing, so exactly one of create and finish
+// closes it.
+func (s *Server) create(c *creation, name string) {
+	defer s.workers.Done()
+	n := &Namespace{name: name, local: noSockets{}}
+	adapter, err := s.opts.Adapter(s.ctx, n)
+	if err == nil && adapter == nil {
+		err = errors.New("the adapter factory returned no adapter")
+	}
+
+	s.mu.Lock()
+	closing := s.closing
+	if !closing {
+		if err != nil {
+			c.err = fmt.Errorf("socketio: namespace %q: %w", name, err)
+			delete(s.namespaces, name)
+		} else {
+			n.adapter = adapter
+			c.nsp = n
+		}
+		close(c.ready)
+	}
+	s.mu.Unlock()
+	if !closing {
+		return
+	}
+
+	if err != nil {
+		c.err = fmt.Errorf("socketio: namespace %q: %w: %w", name, ErrNamespaceClosed, err)
+	} else {
+		s.closeAdapter(name, adapter)
+		c.err = fmt.Errorf("socketio: namespace %q: %w", name, ErrNamespaceClosed)
+	}
+	close(c.ready)
+}
+
+// begin marks the start of shutdown and cancels the context of the adapter factories.
+func (s *Server) begin() {
+	s.mu.Lock()
+	s.closing = true
+	s.mu.Unlock()
+	s.cancel()
+}
+
+// Shutdown ends the server: Namespace returns no namespace from then on. It cancels the
+// context of the adapter factories that are running, waits for them until ctx ends and
+// then closes the adapters of the registered namespaces. When ctx ends first, it closes
+// those adapters without waiting further and returns an error matching ctx.Err(); a
+// factory that returns later still has its adapter closed.
+//
+// The error also carries the errors of the Adapter.Close calls that have returned. ctx
+// does not bound Adapter.Close. Shutdown is idempotent, may be called together with Close
+// and closes each adapter once.
+//
+// The server has no sessions yet, so Shutdown drains nothing.
+func (s *Server) Shutdown(ctx context.Context) error {
+	if s == nil || s.namespaces == nil {
+		return nil
+	}
+	s.begin()
+	err := wait(ctx, &s.workers)
+	return errors.Join(err, s.finish())
+}
+
+// Close ends the server as Shutdown does, but does not wait for adapter factories that
+// are running: their context is cancelled, and an adapter one of them returns later is
+// closed then. It returns the errors of the Adapter.Close calls that have returned and is
+// idempotent.
+func (s *Server) Close() error {
+	if s == nil || s.namespaces == nil {
+		return nil
+	}
+	s.begin()
+	return s.finish()
+}
+
+// finish closes the adapters of the registered namespaces once. begin precedes it, so no
+// namespace is registered after it has read them.
+func (s *Server) finish() error {
+	s.teardown.Do(func() {
+		var open []*Namespace
+		s.mu.Lock()
+		for _, c := range s.namespaces {
+			if c.nsp != nil {
+				open = append(open, c.nsp)
+			}
+		}
+		s.mu.Unlock()
+		for _, n := range open {
+			s.closeAdapter(n.name, n.adapter)
+		}
+	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return errors.Join(s.closeErrs...)
+}
+
+// closeAdapter closes the adapter of the namespace called name and keeps its error for
+// Shutdown and Close.
+func (s *Server) closeAdapter(name string, a Adapter) {
+	if err := a.Close(); err != nil {
+		s.mu.Lock()
+		s.closeErrs = append(s.closeErrs, fmt.Errorf("socketio: namespace %q: close adapter: %w", name, err))
+		s.mu.Unlock()
+	}
+}
+
+// wait waits for wg until ctx ends. The goroutine it leaves behind then ends with wg.
+func wait(ctx context.Context, wg *sync.WaitGroup) error {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
 var _ http.Handler = (*Server)(nil)
 
 // ServeHTTP implements http.Handler: the Engine.IO endpoint of the server (roadmap
-// 2.1, with the Socket.IO layer from 2.3S). The skeleton answers 501 Not Implemented
-// and reads nothing from the request.
+// 2.1, with the Socket.IO layer from 2.3S). It is not implemented yet: it answers 501 Not
+// Implemented and reads nothing from the request.
 func (*Server) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	http.Error(w, ErrNotImplemented.Error(), http.StatusNotImplemented)
 }

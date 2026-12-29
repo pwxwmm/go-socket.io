@@ -10,6 +10,14 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- `NewServer`, `Server.Namespace`, `Server.Shutdown` and `Server.Close` have a body for
+  namespaces and their adapters (roadmap 2.3, stage S0N). `Server.Namespace` creates a
+  namespace once with the `Options.Adapter` factory, waits for a creation in progress until
+  its `ctx` ends, and returns an error matching `ErrNamespaceClosed` once the server has
+  begun to end. The server owns the adapters: each one that a factory returned is closed
+  exactly once, also when the factory returns after `Shutdown` or `Close` began. A nil
+  `Options.Adapter` selects the in-memory adapter. The server accepts no client yet:
+  `ServeHTTP` answers 501 and the other operations return `ErrNotImplemented`.
 - `RedactHandshake` has its body (roadmap 2.2): it drops the top-level `auth` member and the
   `authorization`, `cookie` and `proxy-authorization` members of `headers` (names compared
   without case) and keeps every other member byte for byte; nil yields nil and a value that
@@ -47,8 +55,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `Sockets` and `FetchSockets` list present sockets only and return at once with a nil
   error; `ServerSideEmit` and `Close` do nothing and return nil. The conformance tests
   replay the 22 Node cases of `testdata/rooms` (from `socket.io-adapter` 2.5.5, formerly
-  `_experiments/adapter-rooms`). `Options.Adapter == nil` does not select it yet: stage 2.3S
-  wires it with the namespace runtime, so library behaviour is unchanged.
+  `_experiments/adapter-rooms`). A nil `Options.Adapter` selects it.
 - `adapter/codec`: encoder and decoder for the messages of the non-sharded Node Redis adapter
   (`@socket.io/redis-adapter@8.3.0`): the MessagePack broadcast `[uid, packet, opts]`, the JSON
   requests (all-rooms, join, leave, disconnect, fetch-sockets, server-side emit) and the

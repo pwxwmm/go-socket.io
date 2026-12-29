@@ -18,36 +18,36 @@ import (
 
 // TestSkeletonRuntimeIsExplicitlyUnavailable pins that nothing in the skeleton
 // pretends to work: every operation that needs the runtime reports ErrNotImplemented,
-// and the constructors return no usable object.
+// also on a namespace that a server created.
 func TestSkeletonRuntimeIsExplicitlyUnavailable(t *testing.T) {
 	ctx := context.Background()
-	n, s := &sio.Namespace{}, &sio.Socket{}
+	srv, err := sio.NewServer(sio.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	n, err := srv.Namespace(ctx, "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &sio.Socket{}
 	e, a := sio.NewEvent[string]("event"), sio.NewAckEvent[string, int]("ack")
 	if e.Name() != "event" || a.Name() != "ack" {
 		t.Fatal("descriptor name lost")
 	}
 
-	srv, serverErr := sio.NewServer(sio.Options{})
-	if srv != nil {
-		t.Fatal("NewServer returned a server")
-	}
-	nsp, nspErr := (*sio.Server)(nil).Namespace(ctx, "/")
-	if nsp != nil {
-		t.Fatal("Namespace returned a namespace")
-	}
 	_, ackErr := a.EmitWithAck(ctx, s, "")
 	_, broadcastErr := e.EmitTo(ctx, n.To("room").Except(s.ID()), "")
 	_, socketAckErr := s.RequestAck(ctx, parser.Packet{})
 
 	checks := map[string]error{
-		"NewServer": serverErr, "Namespace": nspErr, "EmitWithAck": ackErr, "EmitTo": broadcastErr,
+		"EmitWithAck": ackErr, "EmitTo": broadcastErr,
 		"RequestAck": socketAckErr, "Emit": e.Emit(ctx, s, ""),
 		"Event.Handle": e.Handle(n, nil), "Event.HandleClient": e.HandleClient(nil, nil),
 		"AckEvent.Handle": a.Handle(n, nil), "AckEvent.HandleClient": a.HandleClient(nil, nil),
 		"Use": n.Use(nil), "OnRaw": n.OnRaw(nil), "SendPacket": s.SendPacket(ctx, parser.Packet{}),
 		"Join": s.Join("room"), "Leave": s.Leave("room"),
-		"Auth":     sio.Auth[string](nil)(ctx, s, nil),
-		"Shutdown": (*sio.Server)(nil).Shutdown(ctx), "Close": (*sio.Server)(nil).Close(),
+		"Auth": sio.Auth[string](nil)(ctx, s, nil),
 	}
 	for name, err := range checks {
 		if !errors.Is(err, sio.ErrNotImplemented) {
@@ -61,7 +61,7 @@ func TestSkeletonRuntimeIsExplicitlyUnavailable(t *testing.T) {
 func TestSkeletonNilReceivers(t *testing.T) {
 	var n *sio.Namespace
 	var s *sio.Socket
-	if n.Name() != "" || n.Hooks() != nil || n.Logger() != nil || s.ID() != "" {
+	if n.Name() != "" || n.Hooks() != nil || n.Logger() != nil || n.LocalSockets() != nil || s.ID() != "" {
 		t.Fatal("nil Namespace or Socket returned data")
 	}
 }
@@ -163,7 +163,12 @@ func TestBroadcastOperatorIsImmutable(t *testing.T) {
 // constructors of the skeleton claim no behaviour: the handler answers 501 and the
 // constructors return nil, which is "no observer".
 func TestSkeletonServeHTTPAndHookConstructors(t *testing.T) {
-	var h http.Handler = &sio.Server{}
+	srv, err := sio.NewServer(sio.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	var h http.Handler = srv
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/socket.io/?EIO=4&transport=polling", nil))
 	if rec.Code != http.StatusNotImplemented {

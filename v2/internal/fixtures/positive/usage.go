@@ -1,4 +1,4 @@
-// Package positive is compiled, never executed. Runtime does not exist yet.
+// Package positive is compiled, never executed.
 package positive
 
 import (

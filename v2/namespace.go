@@ -4,11 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+
+	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
-// Namespace is a Socket.IO namespace. Server.Namespace is the only call that
-// creates one. The skeleton holds no sockets, handlers or adapter.
-type Namespace struct{ name string }
+// Namespace is a Socket.IO namespace. Server.Namespace is the only call that creates
+// one, and the server owns its adapter: Server.Shutdown or Server.Close closes it. A
+// namespace holds no sockets or handlers yet.
+type Namespace struct {
+	name    string
+	local   LocalSockets // nil only in the zero Namespace
+	adapter Adapter      // set before the namespace is registered
+}
 
 // Name returns the namespace name, or "" for a nil Namespace.
 func (n *Namespace) Name() string {
@@ -77,10 +84,23 @@ func (b BroadcastOperator) Local() BroadcastOperator {
 func (*Namespace) Hooks() *Hooks { return nil }
 
 // LocalSockets returns the seam an adapter uses to reach the sockets of this server,
-// for adapters in other modules. The skeleton has no sockets and returns nil, also for
-// a nil Namespace; the runtime (2.3S) implements it and never returns nil for a
-// namespace that Server.Namespace created.
-func (*Namespace) LocalSockets() LocalSockets { return nil }
+// for adapters in other modules. It is never nil for a namespace that Server.Namespace
+// creates, from the call of the adapter factory on, and nil for a nil or zero Namespace.
+// No socket connects yet (roadmap 2.3S), so Deliver returns ErrSocketClosed and Snapshot
+// false for every ID, as for a socket that is gone.
+func (n *Namespace) LocalSockets() LocalSockets {
+	if n == nil {
+		return nil
+	}
+	return n.local
+}
+
+// noSockets is the LocalSockets of a namespace without sockets.
+type noSockets struct{}
+
+func (noSockets) Deliver(context.Context, SocketID, parser.Packet) error { return ErrSocketClosed }
+
+func (noSockets) Snapshot(SocketID) (RemoteSocket, bool) { return RemoteSocket{}, false }
 
 // Logger returns the instance logger of the server that owns the namespace, for
 // adapter and contrib diagnostics. The skeleton has no owner and returns nil, also
