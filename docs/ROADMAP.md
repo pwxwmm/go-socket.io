@@ -437,9 +437,9 @@ peer against the WebSocket transport when its dependencies are installed.
   requests, also a POST that carries messages. A poll response that arrives with status 200 but
   cannot be used (over `MaxPayload`, cut off or malformed) leaves the session open on the
   server, so the client then ends it with `CLOSE` at once, without a `Close` of the application.
-  It sends no `CLOSE` before OPEN, once `NextReader` has read the server's `CLOSE`, or when a
-  request has failed, the POST in flight included: with a transport error, a status other than
-  200 or a wrong content type. `Close` of the transport connection sends no `CLOSE`, so the
+  It sends no `CLOSE` before OPEN, once `NextReader` has read the server's `CLOSE`, when a
+  request had failed before `Close`, or when the POST in flight fails: with a transport error, a
+  status other than 200 or, for a poll, a wrong content type. `Close` of the transport connection sends no `CLOSE`, so the
   session outlives a polling connection that an upgrade replaces; the client ends the session
   through the optional interface `client.SessionCloser`. A websocket client only closes its
   connection, which the server notices at once. Acceptance, `-race`: the server reads a message

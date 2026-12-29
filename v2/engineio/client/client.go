@@ -20,10 +20,18 @@ type Opener interface {
 	Open() (transport.ConnParameters, error)
 }
 
-// SessionCloser is a client connection that has to tell the server when the session ends,
-// because closing the connection alone does not, as on polling. CloseSession also closes
-// the connection.
+// SessionCloser is an optional interface of the transport.Conn of a client, for a transport
+// on which closing the connection does not tell the server that the session ends, as on
+// polling. Close of the client then calls CloseSession instead of Close of the connection.
 type SessionCloser interface {
+	// CloseSession tells the server that the session ends and closes the connection. It
+	// returns nil when the server could not be told: the session has ended for this side.
+	//
+	// An implementation must allow several calls, also concurrent ones and together with
+	// Close, and tell the server at most once. It must make NextReader and the writers
+	// return at once, although it can itself wait for the server, and it must return within
+	// a bound of its own: the client sets none, and an application waits for it in Close.
+	// Once Close has been called it sends nothing.
 	CloseSession() error
 }
 

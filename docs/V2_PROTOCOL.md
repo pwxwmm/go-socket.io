@@ -125,9 +125,10 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   POSTs. A poll response that arrives with status 200 but is over `MaxPayload`, cut off or
   malformed ends the client with an error; the server still has the session, so the client sends
   it `CLOSE` at once. It sends no `CLOSE` before OPEN, once `NextReader` has read the server's
-  `CLOSE`, or when a request has failed, the POST in flight included: with a transport error, a
-  status other than 200 or a wrong content type. The Node client (`engine.io-client` 6.6.4) sends
-  `CLOSE` after a failed request too. A client that disappears without `CLOSE` while no poll
+  `CLOSE`, when a request had failed before `Close`, or when the POST in flight fails: with a
+  transport error, a status other than 200 or, for a poll, a wrong content type. The Node client
+  (`engine.io-client` 6.6.4) also sends `CLOSE` after a response with another status and after a
+  dropped connection, and it ignores a wrong content type. A client that disappears without `CLOSE` while no poll
   waits is noticed at the ping timeout.
 - Batching: a poll response carries the packets of all writers that wait for it, in the order
   they started to wait. A writer's `Close` returns once the response is written, so one
