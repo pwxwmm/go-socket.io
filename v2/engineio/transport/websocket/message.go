@@ -87,7 +87,14 @@ func newMessageConn(raw net.Conn, source io.Reader, clientSide bool, maxBytes, w
 	c := &messageConn{raw: raw, state: state, maxBytes: maxBytes, writeBuf: writeBuf}
 	c.reader = wsutil.NewReader(source, state)
 	c.reader.CheckUTF8 = true
-	c.reader.OnIntermediate = c.control
+	c.reader.OnIntermediate = func(h ws.Header, body io.Reader) error {
+		// An io.EOF passed on, whether from reading the payload or from writing the answer,
+		// would end the fragmented message as if it were complete.
+		if err := c.control(h, body); !errors.Is(err, io.EOF) {
+			return err
+		}
+		return io.ErrUnexpectedEOF
+	}
 	c.reader.OnContinuation = func(h ws.Header, _ io.Reader) error {
 		if h.Length > int64(c.maxBytes)-c.total {
 			return ErrTooLarge
@@ -204,9 +211,6 @@ func earlier(a, b time.Time) time.Time {
 func (c *messageConn) control(h ws.Header, body io.Reader) error {
 	payload := make([]byte, h.Length) // at most 125 bytes, which the reader has checked
 	if _, err := io.ReadFull(body, payload); err != nil {
-		if err == io.EOF { // passed on between fragments, it would end the message as if complete
-			err = io.ErrUnexpectedEOF
-		}
 		return err
 	}
 	if h.OpCode == ws.OpClose && validClose(payload) {
