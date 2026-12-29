@@ -77,9 +77,10 @@ type HandshakeRequest = session.HandshakeRequest
 // from ConnInitorFunc on.
 type Lifecycle interface {
 	// LifetimeContext returns a context with the values of the context of the handshake
-	// request, such as those of a middleware, and without its deadline and cancellation. It
-	// is the same on every call and after an upgrade. It is never cancelled, also not by the
-	// end of the session: the owner derives a cancellable context from it.
+	// request, such as those of a middleware, and without its deadline and cancellation. Once
+	// Accept has returned the Conn, every call returns the same context, after an upgrade
+	// too. It is never cancelled, also not by the end of the session: the owner derives a
+	// cancellable context from it.
 	LifetimeContext() context.Context
 
 	// CloseReason returns the first cause of the end of the session, or "" while there is

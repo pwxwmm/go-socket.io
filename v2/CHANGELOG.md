@@ -352,7 +352,8 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   Before, a peer that stopped reading held a write until the heartbeat deadline (`pingInterval
   + pingTimeout`, 80 s by default), and a polling response body had no deadline. An expired
   write of a websocket message or frame, or of a poll response, closes the session with reason
-  `transport error`; an expired write of the `ok` that answers a POST is only logged, and the
+  `transport error`, except that of the answer to a close frame, whose reason is
+  `transport close`; an expired write of the `ok` that answers a POST is only logged, and the
   session continues. A failed write of a poll response that holds only `NOOP` does not end the
   session either. A shorter `http.Server.WriteTimeout` still bounds polling responses: the
   transport never extends the deadline net/http sets.

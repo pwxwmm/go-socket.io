@@ -80,13 +80,13 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
 
   | The connection ends because | Reason |
   | --- | --- |
-  | the peer sends a valid close frame, whatever its status and whether the answer to it can be written | `transport close` |
+  | the peer sends a valid close frame, whatever its status and also when the answer to it fails or exceeds `WriteTimeout` | `transport close` |
   | a read finds the connection ended or lost: FIN without a close frame, a reset, also inside a frame | `transport close` |
   | a write fails before a read has found the connection lost, or exceeds `WriteTimeout`; the pong that answers a websocket ping included | `transport error` |
   | a frame violates the WebSocket protocol (no mask, a reserved opcode or bit, invalid UTF-8, an invalid close frame), or a message exceeds `MaxPayload` | `transport error` |
   | the client sends an Engine.IO `CLOSE`, on which the server closes the connection at once | `transport close` |
   | the client sends an Engine.IO `PING`, or a message that is not an Engine.IO packet | `transport error` |
-  | no `PONG` arrives in time, or a read fails after the read deadline | `ping timeout` |
+  | no `PONG` arrives in time, also while the answer to a close frame waits for a peer that does not read, or a read fails after the read deadline | `ping timeout` |
 
   A websocket ping frame is answered and does not end the session. The Node server
   (`engine.io` 6.6.13 with `ws` 8.23.4) gives the same reasons, except that it ignores a
