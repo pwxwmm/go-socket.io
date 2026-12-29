@@ -183,8 +183,8 @@ workflow exercises the report action with the collected benchmark samples.
 - The test packages of the packages that start goroutines (root, `client`,
   `adapter/redis`, `engineio`, `engineio/client`, `engineio/internal/session` and the
   polling, websocket and browser transports) and `internal/browsertest` fail when
-  library goroutines remain after cleanup; fixtures must close clients and unblock
-  callbacks.
+  library goroutines remain after cleanup, as does the root test package of v2; fixtures
+  must close clients and unblock callbacks.
 - Reproduce a bug with a behavioral test; verify concurrency changes with `-race`.
   Test observable contracts, failure paths and boundaries. Avoid tests that only
   repeat implementation details or count documentation markers.
