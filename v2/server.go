@@ -169,16 +169,21 @@ func (s *Server) create(c *creation, name string) {
 // settle ends the creation c of n with the result of the factory. Whether the adapter is
 // registered or closed is decided under the lock that sets closing, so exactly one of
 // settle and finish closes it. The creation stops counting as running in the step that
-// wakes its callers, so a caller that then calls Shutdown finds it complete.
+// wakes its callers, so a caller that then calls Shutdown finds it complete. The Error
+// method of err is code of the application and runs before the lock is taken.
 func (s *Server) settle(c *creation, n *Namespace, adapter Adapter, err error) {
+	var failed error
+	if err != nil {
+		failed = fmt.Errorf("socketio: namespace %q: %w", n.name, err)
+	}
 	s.mu.Lock()
 	switch {
 	case s.closing:
 		s.mu.Unlock()
 		c.err = s.discard(n.name, adapter, err)
 		s.mu.Lock()
-	case err != nil:
-		c.err = fmt.Errorf("socketio: namespace %q: %w", n.name, err)
+	case failed != nil:
+		c.err = failed
 		delete(s.namespaces, n.name)
 	default:
 		n.adapter = adapter
@@ -273,13 +278,17 @@ func (s *Server) finish() error {
 }
 
 // closeAdapter closes the adapter of the namespace called name and keeps its error for
-// Shutdown and Close.
+// Shutdown and Close. The Error method of that error is code of the application and runs
+// before the lock is taken.
 func (s *Server) closeAdapter(name string, a Adapter) {
-	if err := a.Close(); err != nil {
-		s.mu.Lock()
-		s.closeErrs = append(s.closeErrs, fmt.Errorf("socketio: namespace %q: close adapter: %w", name, err))
-		s.mu.Unlock()
+	err := a.Close()
+	if err == nil {
+		return
 	}
+	err = fmt.Errorf("socketio: namespace %q: close adapter: %w", name, err)
+	s.mu.Lock()
+	s.closeErrs = append(s.closeErrs, err)
+	s.mu.Unlock()
 }
 
 // wait waits until no creation is running or ctx ends. begin precedes it. An ended ctx is an

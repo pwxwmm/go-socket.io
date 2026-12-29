@@ -902,3 +902,42 @@ func TestNewServer(t *testing.T) {
 	require.NoError(t, newServer(t, f).Shutdown(context.Background()))
 	require.Zero(t, f.calls.Load())
 }
+
+// callingError is an error of the application whose text calls the server.
+type callingError struct{ srv **sio.Server }
+
+func (e callingError) Error() string {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := (*e.srv).Namespace(ctx, "/other")
+	return fmt.Sprint("calls the server: ", err)
+}
+
+// TestErrorTextHoldsNoLock: the text of an error of a factory or of Adapter.Close is
+// formatted while the server holds no lock.
+func TestErrorTextHoldsNoLock(t *testing.T) {
+	var srv *sio.Server
+	srv, err := sio.NewServer(sio.Options{Adapter: func(_ context.Context, n *sio.Namespace) (sio.Adapter, error) {
+		if n.Name() == "/failing" {
+			return nil, callingError{&srv}
+		}
+		return &fakeAdapter{closeErr: callingError{&srv}}, nil
+	}})
+	require.NoError(t, err)
+	var failed, created, closed error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, failed = srv.Namespace(context.Background(), "/failing")
+		_, created = srv.Namespace(context.Background(), "/")
+		closed = srv.Close()
+	}()
+	select {
+	case <-done:
+	case <-time.After(stuck):
+		t.Fatal("the text of an error waits for a lock of the server")
+	}
+	require.ErrorContains(t, failed, "calls the server: context canceled")
+	require.NoError(t, created)
+	require.ErrorContains(t, closed, "close adapter: calls the server: "+sio.ErrNamespaceClosed.Error())
+}
