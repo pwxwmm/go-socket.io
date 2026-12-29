@@ -1,11 +1,14 @@
 package packet
 
 import (
+	"errors"
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal/logtest"
 )
 
 func TestEncoder(t *testing.T) {
@@ -52,4 +55,24 @@ func BenchmarkEncoder(b *testing.B) {
 			b.Error(err)
 		}
 	}
+}
+
+// brokenFrame fails to write and to close.
+type brokenFrame struct{}
+
+var errFrameWrite, errFrameClose = errors.New("write failed"), errors.New("close failed")
+
+func (brokenFrame) NextWriter(frame.Type) (io.WriteCloser, error) { return brokenFrame{}, nil }
+func (brokenFrame) Write([]byte) (int, error)                     { return 0, errFrameWrite }
+func (brokenFrame) Close() error                                  { return errFrameClose }
+
+// TestInstanceLoggerEncoder: the encoder, which has no instance, logs nothing. It returns both
+// failures, so that its owner can log them. Not parallel: it sets slog.Default.
+func TestInstanceLoggerEncoder(t *testing.T) {
+	rec := logtest.NewRecorder()
+	logtest.SetDefault(t, rec)
+	_, err := NewEncoder(brokenFrame{}).NextWriter(frame.String, MESSAGE)
+	assert.ErrorIs(t, err, errFrameWrite)
+	assert.ErrorIs(t, err, errFrameClose)
+	assert.Empty(t, rec.Find(""))
 }

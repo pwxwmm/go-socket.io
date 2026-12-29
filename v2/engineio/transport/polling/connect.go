@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,7 +18,6 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/utils"
-	"github.com/sshaplygin/go-socket.io/v2/logger"
 )
 
 // closeTimeout bounds how long CloseSession waits for the POST in flight and for the CLOSE packet.
@@ -29,6 +29,7 @@ var closeBody = []byte{packet.CLOSE.StringByte()}
 type clientConn struct {
 	*payload.Payload
 
+	log          *slog.Logger // of the client; logger.Log until internal.SetLogger
 	httpClient   *http.Client
 	request      http.Request
 	remoteHeader atomic.Value
@@ -75,7 +76,12 @@ func (c *clientConn) logFailed(op string, err error) {
 	}
 }
 
-func (c *clientConn) debug(msg string, err error) { logger.Log.Debug(msg, "err", err) }
+// debug logs the error of a request.
+func (c *clientConn) debug(msg string, err error) {
+	if c.log.Enabled(context.Background(), slog.LevelDebug) {
+		c.log.Debug(msg, "err", err)
+	}
+}
 
 // Close closes the payload and aborts the requests in flight. It does not tell the server,
 // so that a client can drop this connection and keep the session, as an upgrade does. A
@@ -147,7 +153,7 @@ func (c *clientConn) Open() (transport.ConnParameters, error) {
 
 	if pt != packet.OPEN {
 		if err = r.Close(); err != nil {
-			logger.Log.Warn("engineio: close reader failed", "err", err)
+			c.log.Warn("engineio: close reader failed", "err", err)
 		}
 
 		return transport.ConnParameters{}, errors.New("invalid open")
@@ -156,7 +162,7 @@ func (c *clientConn) Open() (transport.ConnParameters, error) {
 	conn, err := transport.ReadConnParameters(r)
 	if err != nil {
 		if closeErr := r.Close(); closeErr != nil {
-			logger.Log.Debug("engineio: read open packet failed", "err", err)
+			c.log.Debug("engineio: read open packet failed", "err", err)
 		}
 
 		return transport.ConnParameters{}, err
@@ -291,7 +297,7 @@ func (c *clientConn) getOpen() {
 	if err == nil {
 		err = checkContentType(resp.Header.Get("Content-Type"))
 		if err != nil {
-			logger.Log.Debug("engineio: unsupported content type", "err", err)
+			c.log.Debug("engineio: unsupported content type", "err", err)
 		}
 	}
 
@@ -360,7 +366,7 @@ func (c *clientConn) serveGet(after <-chan struct{}) {
 		if err == nil {
 			err = checkContentType(resp.Header.Get("Content-Type"))
 			if err != nil {
-				logger.Log.Debug("engineio: unsupported content type", "err", err)
+				c.log.Debug("engineio: unsupported content type", "err", err)
 			}
 		}
 
@@ -395,9 +401,9 @@ func discardBody(body io.ReadCloser) (d discarded) {
 
 func (c *clientConn) logDiscarded(d discarded) {
 	if d.readErr != nil {
-		logger.Log.Debug("engineio: discard body failed", "err", d.readErr)
+		c.log.Debug("engineio: discard body failed", "err", d.readErr)
 	}
 	if d.closeErr != nil {
-		logger.Log.Debug("engineio: close body failed", "err", d.closeErr)
+		c.log.Debug("engineio: close body failed", "err", d.closeErr)
 	}
 }

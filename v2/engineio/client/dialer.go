@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
@@ -39,13 +40,21 @@ type Dialer struct {
 	// the polling http.Client, apply too. Zero means 10 s; a negative value means no
 	// bound.
 	HandshakeTimeout time.Duration
+
+	// Logger receives the records of Dial and of the clients it returns, those of their
+	// polling connections included. Dial reads it once, so a later change applies to later
+	// calls. nil means logger.Log, which writes to the slog.Default() of the time of the
+	// record. It chooses the sink only: package logger owns the level, and says on which
+	// goroutines a handler runs. The Transports are not changed.
+	Logger *slog.Logger
 }
 
 // Dial returns a connection which dials to url with requestHeader.
 func (d *Dialer) Dial(urlStr string, requestHeader http.Header) (engineio.Conn, error) {
+	log := logger.Wrap(d.Logger)
 	u, err := url.Parse(urlStr)
 	if err != nil {
-		logger.Log.Debug("engineio: parse url failed", "err", err)
+		log.Debug("engineio: parse url failed", "err", err)
 
 		return nil, err
 	}
@@ -63,7 +72,7 @@ func (d *Dialer) Dial(urlStr string, requestHeader http.Header) (engineio.Conn, 
 	for i := len(d.Transports) - 1; i >= 0; i-- {
 		if conn != nil {
 			if closeErr := conn.Close(); closeErr != nil {
-				logger.Log.Debug("engineio: close connection failed", "err", closeErr)
+				log.Debug("engineio: close connection failed", "err", closeErr)
 			}
 		}
 
@@ -77,10 +86,11 @@ func (d *Dialer) Dial(urlStr string, requestHeader http.Header) (engineio.Conn, 
 		conn, err = withHandshakeTimeout(t, timeout).Dial(&attempt, requestHeader)
 		if err != nil {
 			err = timedOut(err, deadline)
-			dialFailed(i, t.Name(), err)
+			dialFailed(log, i, t.Name(), err)
 
 			continue
 		}
+		internal.SetLogger(conn, log)
 		if !deadline.IsZero() {
 			err = conn.SetReadDeadline(deadline) // bounds the wait for OPEN
 		}
@@ -93,37 +103,23 @@ func (d *Dialer) Dial(urlStr string, requestHeader http.Header) (engineio.Conn, 
 			var r io.ReadCloser
 
 			_, pt, r, err = conn.NextReader()
-			if err != nil {
-				err = timedOut(err, deadline)
-
-				continue
-			}
-
-			func() {
-				defer func() {
-					if closeErr := r.Close(); closeErr != nil {
-						logger.Log.Warn("engineio: close reader failed", "err", closeErr)
-					}
-				}()
-
-				if pt != packet.OPEN {
+			if err == nil {
+				if pt == packet.OPEN {
+					params, err = transport.ReadConnParameters(r)
+				} else {
 					err = errors.New("invalid open")
-
-					return
 				}
-
-				params, err = transport.ReadConnParameters(r)
-				if err != nil {
-					return
+				if closeErr := r.Close(); closeErr != nil {
+					log.Warn("engineio: close reader failed", "err", closeErr)
 				}
-			}()
+			}
 		}
 		if err == nil && !deadline.IsZero() {
 			err = conn.SetReadDeadline(time.Time{})
 		}
 		if err != nil {
 			err = timedOut(err, deadline)
-			dialFailed(i, t.Name(), err)
+			dialFailed(log, i, t.Name(), err)
 
 			continue
 		}
@@ -132,6 +128,7 @@ func (d *Dialer) Dial(urlStr string, requestHeader http.Header) (engineio.Conn, 
 			conn:      conn,
 			params:    params,
 			transport: t.Name(),
+			log:       log,
 		}
 
 		ret.startHeartbeat()
@@ -143,7 +140,7 @@ func (d *Dialer) Dial(urlStr string, requestHeader http.Header) (engineio.Conn, 
 	// closed here.
 	if conn != nil {
 		if closeErr := conn.Close(); closeErr != nil {
-			logger.Log.Debug("engineio: close connection failed", "err", closeErr)
+			log.Debug("engineio: close connection failed", "err", closeErr)
 		}
 	}
 
@@ -174,10 +171,12 @@ func timedOut(err error, deadline time.Time) error {
 // dialFailed logs a failed attempt with transport name: at DEBUG for the last
 // transport tried (i == 0), whose error Dial returns, and at WARN for the others,
 // whose errors no caller receives.
-func dialFailed(i int, name string, err error) {
+func dialFailed(log *slog.Logger, i int, name string, err error) {
 	level := slog.LevelWarn
 	if i == 0 {
 		level = slog.LevelDebug
 	}
-	logger.Log.Log(context.Background(), level, "engineio: transport dial failed", "transport", name, "err", err)
+	if log.Enabled(context.Background(), level) {
+		log.Log(context.Background(), level, "engineio: transport dial failed", "transport", name, "err", err)
+	}
 }

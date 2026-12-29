@@ -263,7 +263,7 @@ server->>server: close old conn
   other than GET).
   The server logs each of its rejections, the 501 and 502 included, as
   `engineio: request rejected` with a `reason`. The polling transport logs the same record
-  through `logger.Log`: `reason="flush"` for an overlapping poll, at WARN, and for a poll whose
+  to the logger of the server: `reason="flush"` for an overlapping poll, at WARN, and for a poll whose
   write deadline has passed, at WARN, or at DEBUG when the connection was closed or an earlier
   poll already reported that deadline; `reason="unknown sid"`, at DEBUG, for a poll or POST to a
   connection that has ended; `reason="bad method"` for an invalid method.

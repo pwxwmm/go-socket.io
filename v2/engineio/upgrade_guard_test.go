@@ -191,14 +191,25 @@ func requireRefused(t *testing.T, err error, body string) {
 	require.JSONEq(t, body, string(got))
 }
 
+// rejections returns the records of the requests that the server rejected itself. A record of
+// the polling connection has a sid: the client of a closed session can still poll it.
+func (f *guardFixture) rejections() (out []map[string]string) {
+	for _, m := range f.rec.Find("engineio: request rejected") {
+		if m["sid"] == "" {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 // requireRejected checks that the server logged exactly one rejected request, for reason.
 // It waits for the record: a handshake error reaches the client from the transport,
 // before the server returns the reservation and logs.
 func (f *guardFixture) requireRejected(t *testing.T, reason string) {
 	t.Helper()
-	require.Eventually(t, func() bool { return len(f.rec.Find("engineio: request rejected")) > 0 },
+	require.Eventually(t, func() bool { return len(f.rejections()) > 0 },
 		5*time.Second, time.Millisecond)
-	got := f.rec.Find("engineio: request rejected")
+	got := f.rejections()
 	require.Len(t, got, 1)
 	require.Equal(t, reason, got[0]["reason"])
 }
@@ -321,7 +332,7 @@ func TestUpgradeGuardClosedSession(t *testing.T) {
 	f.srv.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=polling&sid="+conn.ID(), nil))
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	require.JSONEq(t, unknownSID, w.Body.String())
-	got := f.rec.Find("engineio: request rejected")
+	got := f.rejections()
 	require.Len(t, got, 2)
 	require.Equal(t, "unknown sid", got[1]["reason"])
 }

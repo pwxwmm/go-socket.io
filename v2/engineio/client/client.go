@@ -3,6 +3,7 @@ package client
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -12,7 +13,6 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
-	"github.com/sshaplygin/go-socket.io/v2/logger"
 )
 
 // Opener is client connection which need receive open message first.
@@ -39,6 +39,7 @@ type client struct {
 	conn      transport.Conn
 	params    transport.ConnParameters
 	transport string
+	log       *slog.Logger
 	context   interface{}
 	closeOnce sync.Once
 
@@ -62,7 +63,7 @@ func (c *client) pingTimedOut() {
 	c.timedOut = !c.closed
 	c.mu.Unlock()
 	if err := c.Close(); err != nil {
-		logger.Log.Debug("engineio: close connection failed", "err", err)
+		c.log.Debug("engineio: close connection failed", "err", err)
 	}
 }
 
@@ -119,7 +120,7 @@ func (c *client) closeFromReader() {
 	c.stop()
 	closeConn := func() {
 		if err := c.Close(); err != nil {
-			logger.Log.Debug("engineio: close connection failed", "err", err)
+			c.log.Debug("engineio: close connection failed", "err", err)
 		}
 	}
 	if _, ok := c.conn.(SessionCloser); ok {
@@ -157,7 +158,7 @@ func (c *client) NextReader() (frame.Type, io.ReadCloser, error) {
 			// Answer with PONG, as the Node client does. A failure closes the client, as
 			// engine.io-client closes on a transport error, and reaches the reader.
 			if err = r.Close(); err != nil {
-				logger.Log.Debug("engineio: close reader failed", "err", err)
+				c.log.Debug("engineio: close reader failed", "err", err)
 			}
 			c.restartHeartbeat()
 			w, err := c.conn.NextWriter(frame.String, packet.PONG)
@@ -174,7 +175,7 @@ func (c *client) NextReader() (frame.Type, io.ReadCloser, error) {
 			// The server has ended the session: it is not told.
 			c.stop()
 			if err = c.conn.Close(); err != nil {
-				logger.Log.Debug("engineio: close connection failed", "err", err)
+				c.log.Debug("engineio: close connection failed", "err", err)
 			}
 
 			return 0, nil, io.EOF
@@ -185,7 +186,7 @@ func (c *client) NextReader() (frame.Type, io.ReadCloser, error) {
 
 		// Transports keep a read failure, so the next NextReader returns it: DEBUG.
 		if err = r.Close(); err != nil {
-			logger.Log.Debug("engineio: close reader failed", "err", err)
+			c.log.Debug("engineio: close reader failed", "err", err)
 		}
 	}
 }

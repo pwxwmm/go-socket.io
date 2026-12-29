@@ -2,13 +2,28 @@ package polling
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"time"
 
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
+	"github.com/sshaplygin/go-socket.io/v2/logger"
 )
+
+func init() {
+	internal.SetLogger = func(conn io.Closer, log *slog.Logger) {
+		switch c := conn.(type) {
+		case *serverConn:
+			c.log = log
+		case *clientConn:
+			c.log = log
+		}
+	}
+}
 
 // Transport is the transport of polling.
 type Transport struct {
@@ -102,6 +117,7 @@ func dial(client *http.Client, url *url.URL, requestHeader http.Header, maxPaylo
 
 	return &clientConn{
 		Payload:    payload.New(maxPayload, maxPayload),
+		log:        logger.Log,
 		httpClient: client,
 		request:    *req,
 		ctx:        ctx,

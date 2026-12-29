@@ -33,6 +33,8 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   session for a reason of the caller; `HandshakeRequest` is a copy of the opening request,
   which an upgrade does not change, of the new type `engineio.HandshakeRequest` (URL, header,
   Host, remote address, TLS state).
+- `client.Dialer.Logger` (roadmap 2D): the logger of the dials and of the clients they return.
+  Nil means `logger.Log`, as before.
 - `RedactHandshake` has its body (roadmap 2.2): it drops the top-level `auth` member and the
   `authorization`, `cookie` and `proxy-authorization` members of `headers` (names compared
   without case) and keeps every other member byte for byte; nil yields nil and a value that
@@ -200,6 +202,15 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Changed
 
+- The polling connections of an `engineio.Server` log to `Options.Logger` (roadmap 2D). Before,
+  their records went to `logger.Log`, that is to `slog.Default()`, whatever logger the server
+  had. The options and the transports of the caller are not changed. `packet.Encoder` logs
+  nothing any more: its error joins the failure to close the frame.
+- A log handler of the `engineio` packages runs without a lock, so it can call `Close` of the
+  server, session or client whose record it handles; before, that deadlocked. The
+  `engineio: session close` record is written after the connection is closed, and a concurrent
+  `Close`, or a `NextReader` that fails because of the close, can return before it. A record
+  whose level is off costs no allocation.
 - The default of `Options.OutboundQueueGroups` is 1024 (was 64): everything emitted within
   one poll round trip has to fit into the queue. The queue itself does not exist yet: the
   server has no sessions.
@@ -397,6 +408,8 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- `client.Dialer` logs `engineio: transport dial failed` also for a transport whose connection
+  ends before the `OPEN` packet. When another transport then connected, nothing told it.
 - A message that the transport rejects, such as text that is not valid UTF-8, leaves the
   session open and is no longer the reason in the `engineio: session close` record of a later
   close.

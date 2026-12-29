@@ -4,11 +4,17 @@
 //
 // # Variables
 //
-// Log is the fallback logger: the parser, the transports, engineio/packet and
-// the client dialer log through it, and it writes to whatever slog.Default()
-// is when a record is logged. Level is the library log level described below.
-// To route library records, pass a logger as engineio.Options.Logger or call
+// Log is the fallback logger of an instance without a logger of its own. It
+// writes to whatever slog.Default() is when a record is logged. Level is the
+// library log level described below. To route library records, pass a logger as
+// engineio.Options.Logger or as Logger of the engineio/client Dialer, or call
 // slog.SetDefault; assigning Log bypasses Wrap.
+//
+// The records of an Engine.IO server, its sessions and its polling connections
+// go to the logger of the server, and those of a dial and the client it returns
+// to the logger of the Dialer. A polling connection that a transport of the
+// application returns inside a type of its own is not recognized and keeps Log.
+// The websocket transport and the packet codec log nothing: they return errors.
 //
 // # Runtime level
 //
@@ -23,8 +29,33 @@
 // without the variable; Level.Set(LevelUnset) hands the decision back to the
 // application's handler.
 //
-// engineio.Options.Logger chooses where records go; it never chooses the
-// level. Every logger the library uses is passed through Wrap.
+// The logger of an instance chooses where records go; it never chooses the
+// level. Every logger the library uses is passed through Wrap, which keeps its
+// handler, attributes and groups.
+//
+// # Handlers
+//
+// A log handler is code of the application. The engineio packages call it on the
+// goroutine that has the record, without a lock, so it can call Close of the
+// server, session or client whose record it handles. A handler that blocks holds
+// that goroutine and what waits for it, never another session:
+//
+//   - the caller of Close, or the timer of a ping timeout: the record of a session
+//     close, written after the connection is closed; also Server.Close, for the
+//     sessions that Accept has not returned
+//   - the reader of a session or client, inside NextReader: a session close that the
+//     reader finds first and failures to close a reader or a connection
+//   - the HTTP request: a rejected request, a failed POST or poll response; the
+//     request does not end before the handler returns
+//   - the handshake of a session: the session open record; Accept returns the
+//     session after it, and the ping timeout can end the session meanwhile
+//   - the goroutines of an upgrade, and those of the polling client that send its
+//     requests: failures of either
+//   - the caller of Dial: a failed dial
+//
+// The session close record follows the session open record. Only the call that closes
+// a session waits for its close record: another Close, or a NextReader that fails
+// because of that close, can return before it is written.
 //
 // # Levels
 //
@@ -91,10 +122,9 @@ var Level = new(slog.LevelVar)
 
 func overrideOn() bool { return Level.Level() != LevelUnset }
 
-// Log is the fallback logger for packages without access to
-// engineio.Options: the parser, the transports, engineio/packet and the client
-// dialer. It writes to whatever slog.Default() is when a record is logged, so
-// an application's later slog.SetDefault applies to it.
+// Log is the fallback logger of an instance without a logger. It writes to
+// whatever slog.Default() is when a record is logged, so an application's later
+// slog.SetDefault applies to it.
 var Log = slog.New(&levelHandler{next: &defaultHandler{}})
 
 func init() {

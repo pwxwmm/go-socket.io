@@ -98,6 +98,11 @@ func Lifecycle(c engineio.Conn) error {
 	return l.CloseWithReason(string(engineio.CloseParseError))
 }
 
+// Dialer covers the options of the Engine.IO client.
+func Dialer(l *slog.Logger) *client.Dialer {
+	return &client.Dialer{HandshakeTimeout: time.Second, Logger: l}
+}
+
 // sessionCloser is a client connection that tells the server when the session ends.
 type sessionCloser struct{ transport.Conn }
 

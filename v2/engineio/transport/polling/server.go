@@ -28,6 +28,7 @@ var errPollOverlap = errors.New("overlap from client")
 type serverConn struct {
 	*payload.Payload
 	transport    *Transport
+	log          *slog.Logger // of the server; logger.Log until internal.SetLogger
 	maxPayload   int
 	writeTimeout time.Duration // zero means no bound
 	// writeDeadline is the UnixNano of the deadline of SetWriteDeadline; zero means none.
@@ -53,6 +54,7 @@ func newServerConn(t *Transport, r *http.Request) *serverConn {
 	return &serverConn{
 		Payload:      payload.New(maxPayload, 0),
 		transport:    t,
+		log:          logger.Log,
 		maxPayload:   maxPayload,
 		writeTimeout: internal.WriteTimeout(t.WriteTimeout),
 		remoteHeader: r.Header,
@@ -224,7 +226,7 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.SetHeaders(w, r)
 
 		if err := checkContentType(r.Header.Get("Content-Type")); err != nil {
-			logger.Log.Debug("engineio: unsupported content type", "err", err)
+			c.log.Debug("engineio: unsupported content type", "err", err)
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -239,19 +241,19 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// The session's read deadline also bounds the body read.
 		if d := c.Payload.ReadDeadline(); !d.IsZero() {
 			if err := http.NewResponseController(w).SetReadDeadline(d); err != nil && !errors.Is(err, http.ErrNotSupported) {
-				logger.Log.Debug("engineio: set body read deadline failed", "err", err)
+				c.log.Debug("engineio: set body read deadline failed", "err", err)
 			}
 		}
 
 		if err := c.Payload.FeedIn(r.Body); err != nil {
-			logger.Log.Debug("engineio: post payload failed", "err", err)
+			c.log.Debug("engineio: post payload failed", "err", err)
 			http.Error(w, err.Error(), postStatus(err))
 			return
 		}
 
 		_, err := (&progressWriter{w: w, c: c}).Write([]byte("ok"))
 		if err != nil {
-			logger.Log.Debug("engineio: post answer failed", "err", err)
+			c.log.Debug("engineio: post answer failed", "err", err)
 		}
 
 	default:
@@ -275,11 +277,11 @@ func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 
 	case pw.wrote:
-		logger.Log.Debug("engineio: poll response failed after it was started", "err", err)
+		c.log.Debug("engineio: poll response failed after it was started", "err", err)
 
 	case errors.Is(err, payload.ErrOverlap):
-		c.rejected(r, "flush", slog.LevelWarn, err)
 		_ = c.Payload.Fail("write", errPollOverlap)
+		c.rejected(r, "flush", slog.LevelWarn, err)
 		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
 
 	case c.Payload.Closed() && !c.writeExpired():
@@ -288,7 +290,7 @@ func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request) {
 			last = packet.NOOP
 		}
 		if _, err := pw.Write([]byte{last.StringByte()}); err != nil {
-			logger.Log.Debug("engineio: last poll response failed", "err", err)
+			c.log.Debug("engineio: last poll response failed", "err", err)
 		}
 
 	default:
@@ -312,9 +314,11 @@ func (c *serverConn) flushLevel() slog.Level {
 	return slog.LevelDebug
 }
 
-// rejected logs r, answered with an error status, through the fallback logger,
-// which is what the transport can reach.
+// rejected logs r, answered with an error status.
 func (c *serverConn) rejected(r *http.Request, reason string, level slog.Level, err error) {
+	if !c.log.Enabled(context.Background(), level) {
+		return
+	}
 	args := []any{"transport", "polling", "remote_addr", r.RemoteAddr, "reason", reason}
 	if sid := r.URL.Query().Get("sid"); sid != "" {
 		args = append(args, "sid", sid)
@@ -322,7 +326,7 @@ func (c *serverConn) rejected(r *http.Request, reason string, level slog.Level, 
 	if err != nil {
 		args = append(args, "err", err)
 	}
-	logger.Log.Log(context.Background(), level, "engineio: request rejected", args...)
+	c.log.Log(context.Background(), level, "engineio: request rejected", args...)
 }
 
 // postStatus maps an error of FeedIn to the status of the POST it answers.

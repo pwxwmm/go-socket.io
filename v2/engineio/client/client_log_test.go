@@ -24,6 +24,7 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
+	"github.com/sshaplygin/go-socket.io/v2/logger"
 )
 
 // readAll reads conn until NextReader fails; the session then has closed itself.
@@ -193,7 +194,7 @@ func TestClientPongFailure(t *testing.T) {
 	rec := logtest.NewRecorder()
 	logtest.SetDefault(t, rec)
 	conn := &brokenConn{first: packet.PING}
-	cl := &client{conn: conn, params: transport.ConnParameters{PingInterval: time.Hour}}
+	cl := &client{conn: conn, log: logger.Log, params: transport.ConnParameters{PingInterval: time.Hour}}
 	cl.startHeartbeat()
 	_, _, err := cl.NextReader()
 	require.ErrorIs(t, err, errBroken)
@@ -215,7 +216,7 @@ func TestClientPongFailure(t *testing.T) {
 func TestClientReaderCloseRecord(t *testing.T) {
 	rec := logtest.NewRecorder()
 	logtest.SetDefault(t, rec)
-	_, _, err := (&client{conn: &brokenConn{}}).NextReader()
+	_, _, err := (&client{conn: &brokenConn{}, log: logger.Log}).NextReader()
 	require.ErrorIs(t, err, errBroken)
 	require.Len(t, rec.Find("engineio: close reader failed"), 1)
 	for _, m := range rec.Find("") {
