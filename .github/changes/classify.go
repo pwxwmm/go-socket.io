@@ -54,6 +54,7 @@ type impact struct {
 	full                                      bool // every CI job of the module, `go test ./...`
 	benchFull                                 bool // every benchmark of the module
 	lint                                      bool // the lint job of the module, without packages to test
+	contrib                                   bool // the contrib modules of v2
 	examples, experiments, gates, conformance bool
 	changes                                   []change
 	graph                                     *graph
@@ -335,6 +336,12 @@ func (d *decision) path(status, name string, before, after []byte) {
 		}
 		d.note("%s: experiments (%s)", mod, name)
 		return
+	case mod == v2 && parts[0] == "contrib":
+		// Every change, comments and formatting included: make contrib is the only job that
+		// lints and tests these standalone modules, and no v2 package depends on them.
+		m.contrib = true
+		d.note("%s: contrib (%s)", mod, name)
+		return
 	case slices.Contains(parts, "testdata"):
 		d.fullRun(mod, true, "test fixture "+name)
 		return
@@ -422,8 +429,8 @@ func (d *decision) attribute(mod, root string) error {
 
 // result is the job input of one module.
 type result struct {
-	run, examples, experiments, gates, conformance, browser bool
-	packages, bench                                         []string
+	run, examples, experiments, contrib, gates, conformance, browser bool
+	packages, bench                                                  []string
 }
 
 // jsOnly reports whether the GOOS=js GOARCH=wasm build compiles the Go file of c and the
@@ -468,6 +475,7 @@ func (d *decision) result(mod, root string) (result, error) {
 		run:         m.full || m.lint,
 		examples:    m.full || m.examples,
 		experiments: m.full || m.experiments,
+		contrib:     m.contrib || (m.full && mod == v2),
 		gates:       m.full || m.gates,
 		conformance: m.full || m.conformance,
 		browser:     m.full && mod == v1,
@@ -503,6 +511,10 @@ func (d *decision) result(mod, root string) (result, error) {
 	if len(code) > 0 && mod == v1 {
 		r.examples = true
 		r.conformance = true
+	}
+	// The contrib modules build against v2 through a replace directive.
+	if len(code) > 0 && mod == v2 {
+		r.contrib = true
 	}
 	if mod == v1 {
 		for _, dir := range browserPackages {
