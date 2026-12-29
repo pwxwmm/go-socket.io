@@ -174,3 +174,90 @@ func TestInstanceLoggerFallbackSecrets(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, `get: Get "http://host": unexpected EOF`, rec.Wait(t, "engineio: get request failed")[0]["err"])
 }
+
+// answer is a polling response with status 200 and body.
+func answer(body io.ReadCloser) *http.Response {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {contentType}}, Body: body}
+}
+
+// TestInstanceLoggerBodyReleased: the client releases the body of a response that it logs
+// nothing about: that of the open response, and that of a poll answered after Close.
+func TestInstanceLoggerBodyReleased(t *testing.T) {
+	const open = `0{"sid":"x","upgrades":[],"pingInterval":25000,"pingTimeout":20000}`
+	for _, request := range []string{"open", "poll after Close"} {
+		t.Run(request, func(t *testing.T) {
+			var c *clientConn
+			body := &closeNotifyBody{closed: make(chan struct{})}
+			client := &http.Client{Transport: dialOpenRoundTripper(func(r *http.Request) (*http.Response, error) {
+				switch {
+				case r.URL.Query().Get("sid") == "" && request == "open":
+					body.Reader = strings.NewReader(open)
+				case r.URL.Query().Get("sid") == "":
+					return answer(io.NopCloser(strings.NewReader(open))), nil
+				case request == "open":
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				default: // the answer comes although Close has canceled the request
+					_ = c.Close()
+					body.Reader = strings.NewReader("6")
+				}
+				return answer(body), nil
+			})}
+			conn, err := (&Transport{Client: client}).Dial(&url.URL{Scheme: "http", Host: "host"}, nil)
+			require.NoError(t, err)
+			c = conn.(*clientConn)
+			internal.SetLogger(c, slog.New(logtest.NewRecorder()))
+			defer func() { _ = c.Close() }()
+			_, err = c.Open()
+			require.NoError(t, err)
+			select {
+			case <-body.closed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the body is not released")
+			}
+		})
+	}
+}
+
+// TestInstanceLoggerCloseFailure: the client logs why the CLOSE packet that follows a poll
+// response it cannot use did not reach the server, or what the answer to it left unread.
+func TestInstanceLoggerCloseFailure(t *testing.T) {
+	const open = `0{"sid":"x","upgrades":[],"pingInterval":25000,"pingTimeout":20000}`
+	cut := errors.New("cut off")
+	for _, tc := range []struct {
+		name, msg string
+		post      func() (*http.Response, error)
+	}{
+		{"request", "engineio: send close packet failed", func() (*http.Response, error) { return nil, cut }},
+		{"body", "engineio: discard body failed", func() (*http.Response, error) {
+			return answer(io.NopCloser(iotest.ErrReader(cut))), nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			posted := make(chan string, 1)
+			client := &http.Client{Transport: dialOpenRoundTripper(func(r *http.Request) (*http.Response, error) {
+				switch {
+				case r.Method == http.MethodPost:
+					sent, _ := io.ReadAll(r.Body)
+					posted <- string(sent)
+					return tc.post()
+				case r.URL.Query().Get("sid") == "":
+					return answer(io.NopCloser(strings.NewReader(open))), nil
+				}
+				return answer(io.NopCloser(strings.NewReader("9"))), nil // malformed
+			})}
+			conn, err := (&Transport{Client: client}).Dial(&url.URL{Scheme: "http", Host: "host"}, nil)
+			require.NoError(t, err)
+			c := conn.(*clientConn)
+			rec := logtest.NewRecorder()
+			internal.SetLogger(c, slog.New(rec))
+			defer func() { _ = c.Close() }()
+			_, err = c.Open()
+			require.NoError(t, err)
+
+			require.Contains(t, rec.Wait(t, tc.msg)[0]["err"], cut.Error())
+			require.Equal(t, "1", <-posted, "the POST is the CLOSE packet")
+			rec.Wait(t, "engineio: get response unusable")
+		})
+	}
+}
