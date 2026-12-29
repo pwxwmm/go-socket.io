@@ -275,7 +275,7 @@ server->>server: close old conn
 ## Implemented in `v2/`: Socket.IO protocol v5 wire codec
 
 Package `v2/parser`, stage 2.3P. It converts packets to and from the wire format and has
-no runtime: nothing in the `v2/` root package calls it before stage 2.3S. The wire format is
+no runtime of its own; the server below uses it. The wire format is
 that of `socket.io-parser` 4.2.7 (protocol 5), checked against it by the Node oracle in
 `v2/parser/testdata/oracle` (run by hand, see its README; CI does not run it).
 
@@ -309,6 +309,55 @@ Deliberate differences from the Node.js parser:
 - JSON decoding replaces an unpaired UTF-16 surrogate escape in a string by U+FFFD
   when a value is decoded into a Go string; the raw `Packet.Data` keeps the escape.
 
+## Implemented in `v2/`: Socket.IO sessions of the server
+
+The `v2/` root package, stage 2.3S S1a. A session carries the packets of all namespaces of
+one client. Compared with `socket.io` 4.8.4 on `engine.io` 6.6.13, with `socket.io-client`
+4.8.4 over websocket, over polling and with the upgrade.
+
+- A CONNECT to a namespace that the application has created is answered
+  `0<namespace>,{"sid":"..."}` with an ID of its own; its payload is not used yet. A CONNECT
+  to another name is answered with CONNECT_ERROR `{"message":"Invalid namespace"}`, as by
+  Node.
+- `Socket.Disconnect` sends a DISCONNECT behind the packets already sent. A client that
+  sends a CONNECT when it reads the DISCONNECT is connected again.
+- The messages queued when the client polls go out in one response, as from Node.
+- `Server.Shutdown` and `Server.Close` send no DISCONNECT: the client sees a lost transport
+  and reconnects, as with Node's `server.close()`. While `Shutdown` sends what is queued, a
+  packet that arrives, a CONNECT included, is dropped without an answer.
+
+Differences from the Node server:
+
+- An EVENT or ACK for a namespace that is not connected is dropped once the client has sent
+  a CONNECT, because it can cross a DISCONNECT of the server; Node closes the session. Before
+  the first CONNECT both close it.
+- A CONNECT for a connected namespace closes the session. Every namespace of the client then
+  disconnects, reconnects and ends connected, provided that the client does not call
+  `connect()` again in a `connect` handler: such a client reconnects without end, with Node
+  too when each CONNECT arrives after the ack of the one before.
+  `manager.socket("/b")` followed by `connect()` sends two CONNECTs in a row, which Node
+  accepts over websocket, where it keeps two sockets; over polling, where both arrive in one
+  request, Node closes the session.
+- There is no `connectTimeout`: a session that joins no namespace is kept while its
+  heartbeat lives, where Node closes it after 45 s.
+- The outbound queue is limited: `Options.OutboundQueueGroups` (1024 messages) and
+  `OutboundQueueBytes` (8 MiB, attachments included), counted until a message is written. A
+  message over a limit closes the session, whose client sees `transport close`, or
+  `transport error` over polling when no poll was waiting, and reconnects. Node has no limit.
+- One polling response holds whole messages, attachments included, up to 1 MiB less 1 KiB;
+  the rest waits for the next poll, and a single larger message goes alone. Node puts
+  everything that is queued in one response.
+- An inbound message is limited to `Options.MaxEventBytes` (1 MiB, attachments included) and
+  `MaxAttachments` (64), and its attachments have to arrive within `AttachmentTimeout`
+  (10 s). Node bounds a message by `maxHttpBufferSize` alone and waits for attachments
+  without a limit.
+- A malformed packet, one over an inbound limit and one that the state of its namespace does
+  not admit, a CONNECT_ERROR included, end the sockets with the reason `parse error`. Node
+  gives `forced close`; over polling with no poll waiting it gives `forced close` for a
+  malformed packet when the next poll arrives, and `forced server close` for a CONNECT for a
+  connected namespace and a DISCONNECT for one that is not. For a message over
+  `maxHttpBufferSize` it gives `transport error`, and none for a session without a socket.
+
 ## Protocol changes from v1: Engine.IO v4 and Socket.IO v5
 
 Target of [ROADMAP.md](ROADMAP.md#stage-2-socketio-protocol-v5-over-engineio-protocol-v4-tag-v200).
@@ -326,11 +375,11 @@ Engine.IO v3 → v4 (implemented in `v2/engineio`, see above):
 
 Socket.IO v4 → v5:
 
-| Area | v4 (v1, repository root) | v5 (target; the wire codec is in `v2/parser`, see above) |
+| Area | v4 (v1, repository root) | v5 (`v2/`, see above) |
 | --- | --- | --- |
 | Root namespace | server connects `/` automatically | client must send `0`; server replies `0{"sid":"..."}` |
 | Socket id | engine `sid` for `/`; `<namespace>#<engine sid>` elsewhere | separate id per (connection, namespace) |
-| CONNECT payload | none | optional JSON auth object: `0/admin,{"token":"abc"}` |
+| CONNECT payload | none | optional JSON auth object: `0/admin,{"token":"abc"}`, which the server does not use yet |
 | Connection error | type 4 ERROR, string | type 4 CONNECT_ERROR, object `{"message","data"}` |
 | DISCONNECT | `1/nsp` | `1/nsp,` |
 | Binary attachments | placeholder objects | unchanged |

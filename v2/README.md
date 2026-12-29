@@ -5,9 +5,12 @@ The v2 module of go-socket.io, `github.com/sshaplygin/go-socket.io/v2`: a
 protocol v5 over Engine.IO protocol v4. Engine.IO is included as the `engineio`
 sub-package.
 
-**Status.** The v2 module is in development and has no runtime yet. Its root package
-declares the typed v2 API (signatures in [docs/API.md](../docs/API.md)); operations
-return `ErrNotImplemented`. The working v1 server and client are the module at the
+**Status.** The v2 module is in development and not usable for an application yet. Its root
+package declares the typed v2 API (signatures in [docs/API.md](../docs/API.md)). A server
+accepts Engine.IO sessions over polling and websocket, connects their clients to the
+namespaces it has created and shuts down. It gives the application no socket yet: events
+that arrive are dropped, and the operations for events, acknowledgements, rooms, broadcasts
+and authentication return `ErrNotImplemented`. The working v1 server and client are the module at the
 repository root, `github.com/sshaplygin/go-socket.io`: see the [v1 README](../README.md).
 
 This is a maintained fork of the archived `googollee/go-socket.io`. The plan for v2 is in
@@ -22,7 +25,7 @@ This is a maintained fork of the archived `googollee/go-socket.io`. The plan for
 | Server | Socket.IO protocol | Engine.IO protocol | JavaScript client |
 | --- | --- | --- | --- |
 | v1 (repository root) | v4 | v3 | `socket.io-client` 1.x and 2.x |
-| v2 (this module, in development, no runtime yet) | v5 | v4 | `socket.io-client` 3.x and 4.x |
+| v2 (this module, in development, no events yet) | v5 | v4 | `socket.io-client` 3.x and 4.x |
 
 Details and deviations: [docs/V2_PROTOCOL.md](../docs/V2_PROTOCOL.md).
 

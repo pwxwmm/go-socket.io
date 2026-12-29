@@ -112,6 +112,13 @@ func Construction(ctx context.Context, factory sio.AdapterFactory) error {
 	return s.Close()
 }
 
+// SocketLifecycle covers what a socket tells about its connection, and its end.
+func SocketLifecycle(s *sio.Socket) error {
+	assertType[context.Context](s.Context())
+	assertType[bool](s.Connected())
+	return s.Disconnect()
+}
+
 // assertType proves assignability to the explicitly supplied result type. Like
 // the rest of this fixture it is compiled, never executed.
 func assertType[T any](T) {}

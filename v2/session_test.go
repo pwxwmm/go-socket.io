@@ -1,0 +1,986 @@
+package socketio
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sshaplygin/go-socket.io/v2/engineio"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
+	"github.com/sshaplygin/go-socket.io/v2/parser"
+)
+
+var bg = context.Background()
+
+func TestSession(t *testing.T) {
+	overTransports(t, func(t *testing.T, tr transport.Transport) {
+		f := start(t, Options{})
+		root, chat := f.namespace("/"), f.namespace("/chat")
+		p := f.dial(tr)
+
+		p.send("0/missing,")
+		require.Equal(t, `4/missing,{"message":"Invalid namespace"}`, p.next())
+		s := f.connect(p, "/")
+		require.Equal(t, []Room{s.ID()}, root.adapter.SocketRooms(s.ID()), "the room named by the ID")
+		require.True(t, s.Connected())
+		require.WithinDuration(t, time.Now(), s.created, waitFor)
+
+		p.send(`0/chat,{"token":"ignored"}`)
+		id := ackedID(t, "0/chat,", p.next())
+		c := f.socket(f.session(p.conn.ID()), "/chat")
+		require.Equal(t, id, c.ID())
+		require.NotEqual(t, s.ID(), c.ID())
+		require.Nil(t, chat.adapter.SocketRooms(s.ID()))
+
+		// The namespace is that of the socket, and a group stays together.
+		pkt := event(`["file",{"_placeholder":true,"num":0},{"_placeholder":true,"num":1}]`, []byte("one"), []byte("two"))
+		pkt.Namespace = "/other"
+		require.NoError(t, c.SendPacket(bg, pkt))
+		pkt.Attachments[0][0] = 'X' // the queue holds a copy
+		require.NoError(t, s.SendPacket(bg, event(`["plain"]`)))
+		require.Equal(t, `52-/chat,["file",{"_placeholder":true,"num":0},{"_placeholder":true,"num":1}]+one+two`, p.next())
+		require.Equal(t, `2["plain"]`, p.next())
+
+		// Events and acks have no handler yet.
+		p.send(`2["ignored"]`)
+		p.send(`37[]`)
+		p.send("1")
+		f.endedFor(s, "client namespace disconnect")
+		require.True(t, c.Connected(), "a DISCONNECT ends its own namespace only")
+		require.NotEqual(t, s.ID(), f.connect(p, "/").ID(), "a new CONNECT gets a new socket")
+
+		require.NoError(t, p.conn.Close())
+		f.endedFor(c, "transport close")
+		require.Equal(t, []string{
+			"WARN socketio: unhandled error nsp=/missing err=Invalid namespace",
+			"DEBUG socketio: packet dropped nsp=/ type=EVENT",
+			"DEBUG socketio: packet dropped nsp=/ type=ACK",
+		}, f.log.all())
+	})
+
+	t.Run("name in the record is bounded", func(t *testing.T) {
+		f := start(t, Options{})
+		p := f.dial(nil)
+		p.send("0/" + strings.Repeat("é", 4096) + ",")
+		require.Contains(t, p.next(), "Invalid namespace")
+		require.Equal(t, []string{
+			"WARN socketio: unhandled error nsp=/" + strings.Repeat("é", 127) + " err=Invalid namespace",
+		}, f.log.all())
+	})
+
+	t.Run("engine reasons", func(t *testing.T) {
+		f := start(t, Options{Engine: engineio.Options{PingInterval: 50 * time.Millisecond, PingTimeout: 50 * time.Millisecond}})
+		f.namespace("/")
+		p, s := f.connectPoller()
+		p.post("2") // a client sends no PING
+		f.endedFor(s, "transport error")
+
+		p, s = f.connectPoller()
+		require.Equal(t, []string{"2"}, p.poll()) // the PING, which gets no PONG
+		f.endedFor(s, "ping timeout")
+		require.Empty(t, f.log.all(), "Engine.IO logs its own causes")
+	})
+}
+
+type contextKey struct{}
+
+// TestSessionContext: the context of a socket has the values of the handshake request, ends
+// with the socket and not with the request.
+func TestSessionContext(t *testing.T) {
+	overTransports(t, func(t *testing.T, tr transport.Transport) {
+		returned := make(chan struct{}, 64)
+		f := start(t, Options{}, func(h http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctx, cancel := context.WithTimeout(context.WithValue(r.Context(), contextKey{}, "value"), waitFor)
+				h.ServeHTTP(w, r.WithContext(ctx))
+				cancel()
+				returned <- struct{}{}
+			})
+		})
+		f.namespace("/")
+		f.namespace("/b")
+		p := f.dial(tr)
+		receive(t, returned)
+		s, b := f.connect(p, "/"), f.connect(p, "/b")
+
+		require.Equal(t, "value", s.Context().Value(contextKey{}))
+		_, bounded := s.Context().Deadline()
+		require.False(t, bounded, "the deadline of the request")
+		require.NoError(t, s.Context().Err())
+		require.Equal(t, "yes", s.ses.conn.HandshakeRequest().Header.Get("X-Test"))
+
+		require.NoError(t, s.Disconnect())
+		require.ErrorIs(t, s.Context().Err(), context.Canceled)
+		require.NoError(t, b.Context().Err(), "the socket of another namespace")
+		require.NoError(t, b.ses.ctx.Err())
+		require.NoError(t, p.conn.Close())
+		receive(t, b.Context().Done())
+		receive(t, b.ses.ctx.Done())
+	})
+
+	for name, s := range map[string]*Socket{"nil": nil, "zero": {}} {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorIs(t, s.Context().Err(), context.Canceled)
+			require.False(t, s.Connected())
+			require.NoError(t, s.Disconnect())
+			require.ErrorIs(t, s.SendPacket(bg, event(`["a"]`)), ErrSocketClosed)
+		})
+	}
+}
+
+func TestDisconnect(t *testing.T) {
+	overTransports(t, func(t *testing.T, tr transport.Transport) {
+		f := start(t, Options{})
+		f.namespace("/")
+		f.namespace("/b")
+		p := f.dial(tr)
+		s, b := f.connect(p, "/"), f.connect(p, "/b")
+		for range 3 {
+			require.NoError(t, s.SendPacket(bg, event(`["last"]`)))
+		}
+		require.NoError(t, s.Disconnect())
+		require.False(t, s.Connected())
+		f.endedFor(s, "server namespace disconnect")
+		require.ErrorIs(t, s.SendPacket(bg, event(`["late"]`)), ErrSocketClosed)
+		require.NoError(t, s.Disconnect(), "a second Disconnect")
+		for range 3 {
+			require.Equal(t, `2["last"]`, p.next())
+		}
+		require.Equal(t, "1", p.next())
+
+		// A CONNECT on reading the DISCONNECT is accepted, many times on one session.
+		for range 100 {
+			next := f.connect(p, "/")
+			require.NoError(t, next.Disconnect())
+			require.Equal(t, "1", p.next())
+		}
+		require.NoError(t, b.SendPacket(bg, event(`["other"]`)))
+		require.Equal(t, `2/b,["other"]`, p.next(), "the session stays open")
+		require.Empty(t, f.log.all())
+	})
+
+	t.Run("full queue", func(t *testing.T) {
+		const groups = 5
+		f := start(t, Options{OutboundQueueGroups: groups})
+		f.namespace("/")
+		p, s := f.connectPoller()
+		want := make([]string, 0, groups+1)
+		for i := range groups {
+			require.NoError(t, s.SendPacket(bg, event(fmt.Sprintf(`["n",%d]`, i))))
+			want = append(want, fmt.Sprintf(`42["n",%d]`, i))
+		}
+		require.NoError(t, s.Disconnect())
+		require.Equal(t, append(want, "41"), p.poll())
+		require.Equal(t, http.StatusOK, p.post("40"))
+		ackedID(t, "40", p.poll()[0])
+	})
+
+	// The client ends the namespace and connects again while Disconnect is held in the
+	// adapter: the DISCONNECT still precedes the ack of the next socket.
+	t.Run("paused", func(t *testing.T) {
+		overTransports(t, func(t *testing.T, tr transport.Transport) {
+			held, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			a := &watchedAdapter{delAll: func() {
+				once.Do(func() { close(held); <-release })
+			}}
+			f := start(t, Options{Adapter: a.factory})
+			f.namespace("/")
+			p := f.dial(tr)
+			s := f.connect(p, "/")
+			done := make(chan struct{})
+			go func() { defer close(done); _ = s.Disconnect() }()
+			receive(t, held)
+			sent := make(chan struct{})
+			go func() { defer close(sent); p.send("1"); p.send("0") }()
+			f.waitStack("(*session).read", "(*Socket).end") // the reader has the DISCONNECT
+			require.Same(t, s, f.socket(s.ses, "/"), "the namespace is released before its farewell is queued")
+			close(release)
+			require.Equal(t, "1", p.next())
+			require.NotEqual(t, s.ID(), ackedID(t, "0", p.next()))
+			receive(t, done)
+			receive(t, sent)
+		})
+	})
+
+	// The release and the DISCONNECT are one step: while the DISCONNECT waits for the lock
+	// of the queue, no other goroutine sees the session.
+	t.Run("one step", func(t *testing.T) {
+		f := start(t, Options{})
+		f.namespace("/")
+		s := f.connect(f.dial(nil), "/")
+		s.ses.out.mu.Lock()
+		done := make(chan struct{})
+		go func() { defer close(done); _ = s.Disconnect() }()
+		f.waitStack("pushFarewell")
+		free := s.ses.mu.TryLock()
+		if free {
+			s.ses.mu.Unlock()
+		}
+		s.ses.out.mu.Unlock()
+		receive(t, done)
+		require.False(t, free, "the session was free between the release and the DISCONNECT")
+	})
+
+	// A packet is accepted and queued in one step, which Disconnect waits for.
+	t.Run("after an accepted packet", func(t *testing.T) {
+		f := start(t, Options{})
+		f.namespace("/")
+		p := f.dial(nil)
+		s := f.connect(p, "/")
+		s.ses.out.mu.Lock()
+		sent := make(chan error, 1)
+		go func() { sent <- s.SendPacket(bg, event(`["accepted"]`)) }()
+		f.waitStack("(*outbound).push(")
+		free := s.mu.TryLock()
+		if free {
+			s.mu.Unlock()
+		}
+		s.ses.out.mu.Unlock()
+		require.False(t, free, "Disconnect could queue the DISCONNECT before the packet")
+		require.NoError(t, s.Disconnect())
+		require.NoError(t, receive(t, sent))
+		require.Equal(t, `2["accepted"]`, p.next())
+		require.Equal(t, "1", p.next())
+	})
+
+	// Both sides end the namespace at once, over and over: the client always gets the
+	// DISCONNECT of a socket, when there is one, before the ack of the next.
+	t.Run("crossing", func(t *testing.T) {
+		overTransports(t, func(t *testing.T, tr transport.Transport) {
+			f := start(t, Options{})
+			f.namespace("/")
+			p := f.dial(tr)
+			s := f.connect(p, "/")
+			for range 200 {
+				done := make(chan struct{})
+				go func() { defer close(done); _ = s.Disconnect() }()
+				p.send(`2["crossing"]`)
+				receive(t, done)
+				require.Equal(t, "1", p.next())
+				p.send(`2["late"]`)
+				s = f.connect(p, "/")
+			}
+		})
+	})
+
+	// Senders race Disconnect: whatever was accepted precedes the DISCONNECT.
+	t.Run("accepted packets precede it", func(t *testing.T) {
+		f := start(t, Options{})
+		f.namespace("/")
+		p := f.dial(nil)
+		for range 50 {
+			s := f.connect(p, "/")
+			var accepted atomic.Int32
+			var wg sync.WaitGroup
+			for range 4 {
+				wg.Go(func() {
+					for s.SendPacket(bg, event(`["x"]`)) == nil {
+						accepted.Add(1)
+					}
+				})
+			}
+			require.NoError(t, s.Disconnect())
+			wg.Wait()
+			got := int32(0)
+			for p.next() != "1" {
+				got++
+			}
+			require.Equal(t, accepted.Load(), got)
+		}
+	})
+}
+
+// TestPacketWithoutSocket covers the free and the connected rows of ROADMAP 2.3, Packets by
+// state.
+func TestPacketWithoutSocket(t *testing.T) {
+	const violation = "WARN socketio: unhandled error nsp=/ err="
+	tests := []struct {
+		name    string
+		connect []string // sent first; each gets an answer
+		send    string
+		record  string // of the packet
+		open    bool   // the session stays open
+	}{
+		{"EVENT first", nil, `2["a"]`, violation + errBeforeConnect.Error(), false},
+		{"ACK first", nil, `31[]`, violation + errBeforeConnect.Error(), false},
+		{"DISCONNECT first", nil, `1`, violation + errBeforeConnect.Error(), false},
+		{"CONNECT_ERROR first", nil, `4{"message":"a"}`, violation + errBeforeConnect.Error(), false},
+		{"EVENT for a free namespace", []string{"0/b,"}, `2["a"]`, "DEBUG socketio: packet dropped nsp=/ type=EVENT", true},
+		{"ACK for a free namespace", []string{"0/b,"}, `31[]`, "DEBUG socketio: packet dropped nsp=/ type=ACK", true},
+		{"EVENT after a refused CONNECT", []string{"0/missing,"}, `2["a"]`, "DEBUG socketio: packet dropped nsp=/ type=EVENT", true},
+		{"DISCONNECT for a free namespace", []string{"0/b,"}, `1`, violation + errNotConnected.Error(), false},
+		{"CONNECT_ERROR for a free namespace", []string{"0/b,"}, `4{"message":"a"}`, violation + errConnectError.Error(), false},
+		{"CONNECT for a connected namespace", []string{"0/b,", "0"}, `0`, violation + errConnected.Error(), false},
+		{"CONNECT_ERROR for a connected namespace", []string{"0/b,", "0"}, `4{"message":"a"}`, violation + errConnectError.Error(), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			overTransports(t, func(t *testing.T, tr transport.Transport) {
+				f := start(t, Options{})
+				f.namespace("/")
+				f.namespace("/b")
+				p := f.dial(tr)
+				require.Eventually(t, func() bool { return f.srv.engine.Count() == 1 }, waitFor, time.Millisecond)
+				for _, c := range tt.connect {
+					p.send(c)
+					p.next()
+				}
+				p.send(tt.send)
+				if tt.open {
+					p.send("0/after,")
+					require.Contains(t, p.next(), "4/after,")
+				} else {
+					require.Equal(t, "closed", p.next())
+					require.Eventually(t, func() bool { return f.srv.engine.Count() == 0 }, waitFor, time.Millisecond)
+				}
+				require.Eventually(t, func() bool {
+					n := 0
+					for _, r := range f.log.all() {
+						if r == tt.record {
+							n++
+						}
+					}
+					return n == 1
+				}, waitFor, time.Millisecond, "records %v", f.log.all())
+			})
+		})
+	}
+
+	t.Run("reason of every socket", func(t *testing.T) {
+		overTransports(t, func(t *testing.T, tr transport.Transport) {
+			f := start(t, Options{})
+			f.namespace("/")
+			f.namespace("/b")
+			p := f.dial(tr)
+			s, b := f.connect(p, "/"), f.connect(p, "/b")
+			p.send("0")
+			require.Equal(t, "closed", p.next())
+			f.endedFor(s, "parse error")
+			f.endedFor(b, "parse error")
+			require.Equal(t, "parse error", s.ses.conn.CloseReason())
+		})
+	})
+}
+
+func TestOutboundLimits(t *testing.T) {
+	const overflow = "WARN socketio: unhandled error nsp=/ err=socketio: write buffer full"
+
+	t.Run("reported once", func(t *testing.T) {
+		for range 20 {
+			f := start(t, Options{OutboundQueueGroups: 4})
+			f.namespace("/")
+			f.namespace("/b")
+			p := f.poller()
+			p.post("40", "40/b,")
+			for got := 0; got < 2; {
+				got += len(p.poll())
+			}
+			ses := f.session(p.sid)
+			f.queued(ses, 0)
+			s, b := f.socket(ses, "/"), f.socket(ses, "/b")
+			var full, closed, accepted atomic.Int32
+			var wg sync.WaitGroup
+			begin := make(chan struct{})
+			for range 16 {
+				wg.Go(func() {
+					<-begin
+					switch err := s.SendPacket(bg, event(`["x"]`)); {
+					case err == nil:
+						accepted.Add(1)
+					case errors.Is(err, ErrWriteBufferFull):
+						full.Add(1)
+					case errors.Is(err, ErrSocketClosed):
+						closed.Add(1)
+					}
+				})
+			}
+			close(begin)
+			wg.Wait()
+			require.Equal(t, [3]int32{4, 1, 11}, [3]int32{accepted.Load(), full.Load(), closed.Load()})
+			f.endedFor(s, "write buffer full")
+			f.endedFor(b, "write buffer full")
+			require.Equal(t, "forced close", ses.conn.CloseReason())
+			require.Equal(t, []string{overflow}, f.log.all())
+			status, _ := p.get()
+			require.Equal(t, http.StatusBadRequest, status, "the queue is discarded, without a DISCONNECT")
+		}
+	})
+
+	t.Run("bytes", func(t *testing.T) {
+		overTransports(t, func(t *testing.T, tr transport.Transport) {
+			f := start(t, Options{OutboundQueueBytes: 100})
+			f.namespace("/")
+			p := f.dial(tr)
+			s := f.connect(p, "/")
+			f.queued(s.ses, 0)
+			pkt := event(`["b",{"_placeholder":true,"num":0}]`, make([]byte, 100-len(`51-["b",{"_placeholder":true,"num":0}]`)))
+			require.NoError(t, s.SendPacket(bg, pkt), "a group of exactly the budget")
+			require.Contains(t, p.next(), `51-["b"`)
+			f.queued(s.ses, 0) // its budget is back
+			pkt.Attachments[0] = append(pkt.Attachments[0], 0)
+			require.ErrorIs(t, s.SendPacket(bg, pkt), ErrWriteBufferFull)
+			require.Equal(t, "closed", p.next())
+			f.endedFor(s, "write buffer full")
+			require.Equal(t, []string{overflow}, f.log.all())
+		})
+	})
+
+	t.Run("counted until written", func(t *testing.T) {
+		q := newOutbound(2, 10)
+		require.NoError(t, q.push(group{size: 4}))
+		require.NoError(t, q.push(group{size: 6}))
+		taken := q.take(pollingBody)
+		require.Len(t, taken, 2)
+		require.Equal(t, [2]int{2, 10}, [2]int{q.count, q.bytes})
+		q.done(taken)
+		require.Equal(t, [2]int{0, 0}, [2]int{q.count, q.bytes})
+		require.NoError(t, q.push(group{size: 10}))
+		q.take(0)
+		require.ErrorIs(t, q.push(group{size: 1}), ErrWriteBufferFull)
+	})
+
+	t.Run("answers of the server", func(t *testing.T) {
+		for _, nsp := range []string{"/b", "/missing"} {
+			f := start(t, Options{OutboundQueueGroups: 1})
+			f.namespace("/")
+			f.namespace("/b")
+			p, s := f.connectPoller()
+			require.NoError(t, s.SendPacket(bg, event(`["x"]`)))
+			p.post("40" + nsp + ",")
+			f.endedFor(s, "write buffer full")
+			require.Eventually(t, func() bool { return len(f.log.all()) == 1 }, waitFor, time.Millisecond)
+			require.Equal(t, "WARN socketio: unhandled error nsp="+nsp+" err=socketio: write buffer full", f.log.all()[0])
+		}
+	})
+
+	t.Run("one message", func(t *testing.T) {
+		f := start(t, Options{MaxEventBytes: 128, MaxAttachments: 1})
+		f.namespace("/")
+		p := f.dial(nil)
+		s := f.connect(p, "/")
+		require.ErrorIs(t, s.SendPacket(bg, event(`["`+strings.Repeat("x", 128)+`"]`)), ErrMessageTooLarge)
+		two := event(`["x",{"_placeholder":true,"num":0},{"_placeholder":true,"num":1}]`, nil, nil)
+		require.ErrorIs(t, s.SendPacket(bg, two), ErrTooManyAttachments)
+		id := uint64(1)
+		withID := event(`["x"]`)
+		withID.ID = &id
+		require.ErrorIs(t, s.SendPacket(bg, withID), parser.ErrInvalid)
+		require.ErrorIs(t, s.SendPacket(bg, parser.Packet{Type: parser.Disconnect}), parser.ErrInvalid)
+		ended, cancel := context.WithCancel(bg)
+		cancel()
+		require.ErrorIs(t, s.SendPacket(ended, event(`["x"]`)), context.Canceled)
+		require.NoError(t, s.SendPacket(bg, event(`["ok"]`)), "the socket goes on")
+		require.Equal(t, `2["ok"]`, p.next())
+		require.Empty(t, f.log.all(), "the caller has the errors")
+	})
+
+	// A message that MaxEventBytes admits and the transport does not carry.
+	t.Run("refused by the transport", func(t *testing.T) {
+		f := start(t, Options{Engine: engineio.Options{MaxPayload: 512}})
+		f.namespace("/")
+		p := f.dial(nil)
+		s := f.connect(p, "/")
+		require.NoError(t, s.SendPacket(bg, event(`["`+strings.Repeat("x", 512)+`"]`)))
+		require.Equal(t, "closed", p.next())
+		f.endedFor(s, "transport error")
+		require.Eventually(t, func() bool { return len(f.log.all()) == 1 }, waitFor, time.Millisecond)
+		require.Contains(t, f.log.all()[0], "WARN socketio: unhandled error err=")
+	})
+}
+
+func TestPollingBatch(t *testing.T) {
+	big := []byte(strings.Repeat("b", 1000<<10)) // 1.3 MiB in base64
+	small := func(i int) parser.Packet {
+		return event(fmt.Sprintf(`["n",%d,"%s"]`, i, strings.Repeat("x", 2048)))
+	}
+
+	t.Run("whole groups within the limit", func(t *testing.T) {
+		f := start(t, Options{})
+		f.namespace("/")
+		p, s := f.connectPoller()
+		const before, after = 600, 20
+		for i := range before {
+			require.NoError(t, s.SendPacket(bg, small(i)))
+		}
+		require.NoError(t, s.SendPacket(bg, event(`["big",{"_placeholder":true,"num":0}]`, big)))
+		for i := range after {
+			require.NoError(t, s.SendPacket(bg, small(before+i)))
+		}
+		next, alone := 0, false
+		for next < before+after {
+			status, body := p.get()
+			require.Equal(t, http.StatusOK, status)
+			got := strings.Split(body, "\x1e")
+			if strings.HasPrefix(got[0], `451-["big"`) {
+				require.Len(t, got, 2, "a larger group goes alone, with its attachment")
+				require.Equal(t, before, next)
+				alone = true
+				continue
+			}
+			require.LessOrEqual(t, len(body), pollingBody)
+			for _, m := range got {
+				require.True(t, strings.HasPrefix(m, fmt.Sprintf(`42["n",%d,`, next)), "message %d", next)
+				next++
+			}
+			if next < before {
+				require.Greater(t, len(body)+2100, pollingBody, "the response is not full")
+			}
+		}
+		require.True(t, alone)
+	})
+
+	t.Run("default Go client", func(t *testing.T) {
+		gate := make(chan struct{}, 1) // holds a token while the polls of the client pass
+		gate <- struct{}{}
+		f := start(t, Options{}, func(h http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Query().Has("sid") {
+					select {
+					case <-gate:
+						gate <- struct{}{}
+					case <-r.Context().Done():
+						return
+					}
+				}
+				h.ServeHTTP(w, r)
+			})
+		})
+		f.namespace("/")
+		p := f.dial(&polling.Transport{})
+		s := f.connect(p, "/")
+		<-gate
+		const count = 600 // 1.2 MiB
+		queued := 0
+		for i := range count {
+			require.NoError(t, s.SendPacket(bg, small(i)))
+			queued += len(small(i).Data)
+		}
+		require.Greater(t, queued, 1200<<10)
+		gate <- struct{}{}
+		for i := range count {
+			require.True(t, strings.HasPrefix(p.next(), fmt.Sprintf(`2["n",%d,`, i)), "message %d", i)
+		}
+		require.True(t, s.Connected())
+	})
+
+	// The size that take computes is the size that the payload codec writes.
+	t.Run("size", func(t *testing.T) {
+		f := start(t, Options{})
+		f.namespace("/")
+		p, s := f.connectPoller()
+		var groups []group
+		for _, pkt := range []parser.Packet{
+			event(`["a"]`),
+			event(`["b",{"_placeholder":true,"num":0},{"_placeholder":true,"num":1}]`, []byte("1234"), nil),
+			event(`["é"]`),
+		} {
+			g, err := encodeGroup(pkt, parser.Limits{})
+			require.NoError(t, err)
+			groups = append(groups, g)
+			require.NoError(t, s.SendPacket(bg, pkt))
+		}
+		want := len(groups) - 1
+		for i := range groups {
+			want += groups[i].polled()
+		}
+		_, body := p.get()
+		require.Len(t, body, want)
+	})
+}
+
+func TestInboundLimits(t *testing.T) {
+	opts := Options{MaxEventBytes: 64, MaxAttachments: 2, AttachmentTimeout: 50 * time.Millisecond}
+	x := func(n int) string { return strings.Repeat("x", n) }
+	tests := []struct {
+		name        string
+		text        string
+		attachments []string
+		err         error
+	}{
+		{"envelope", `2["` + x(64) + `"]`, nil, ErrMessageTooLarge},
+		{"envelope over the limit of the read", `2["` + x(4096) + `"]`, nil, ErrMessageTooLarge},
+		{"attachments", `52-["a",{"_placeholder":true,"num":0}]`, []string{x(20), x(20)}, ErrMessageTooLarge},
+		{"number of attachments", `53-["a",{"_placeholder":true,"num":0}]`, nil, ErrTooManyAttachments},
+		{"attachment timeout", `51-["a",{"_placeholder":true,"num":0}]`, nil, parser.ErrAttachmentTimeout},
+		{"text inside a binary message", `51-["a",{"_placeholder":true,"num":0}]2["b"]`, nil, parser.ErrInvalid},
+		{"malformed", `2{"a"`, nil, parser.ErrInvalid},
+		{"placeholder", `51-["a",{"_placeholder":true,"num":1}]`, nil, parser.ErrAttachments},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			overTransports(t, func(t *testing.T, tr transport.Transport) {
+				f := start(t, opts)
+				f.namespace("/")
+				p := f.dial(tr)
+				s := f.connect(p, "/")
+				p.send(tt.text, tt.attachments...)
+				require.Equal(t, "closed", p.next())
+				f.endedFor(s, "parse error")
+				require.Eventually(t, func() bool { return len(f.log.all()) == 1 }, waitFor, time.Millisecond)
+				require.Contains(t, f.log.all()[0], "WARN socketio: unhandled error err="+tt.err.Error())
+			})
+		})
+	}
+
+	t.Run("within the limits", func(t *testing.T) {
+		overTransports(t, func(t *testing.T, tr transport.Transport) {
+			f := start(t, opts)
+			f.namespace("/")
+			p := f.dial(tr)
+			s := f.connect(p, "/")
+			for range 3 { // each stops the timer of the one before
+				p.send(`52-["a",{"_placeholder":true,"num":0}]`, x(20), x(5))
+			}
+			require.Eventually(t, func() bool { return len(f.log.all()) == 3 }, waitFor, time.Millisecond)
+			time.Sleep(2 * opts.AttachmentTimeout) // a timer that still runs would fire
+			require.True(t, s.Connected())
+		})
+	})
+}
+
+// gatedConn is a client connection whose reads wait while the gate is closed.
+type gatedConn struct {
+	net.Conn
+	open atomic.Pointer[chan struct{}]
+}
+
+func (c *gatedConn) Read(b []byte) (int, error) {
+	<-*c.open.Load()
+	return c.Conn.Read(b)
+}
+
+func (c *gatedConn) shut() (reopen func()) {
+	gate := make(chan struct{})
+	c.open.Store(&gate)
+	return sync.OnceFunc(func() { close(gate) })
+}
+
+// gated returns a websocket transport and, once it has dialed, its connection. The small
+// receive buffer makes a peer that stops reading stall the server early.
+func gated() (*websocket.Transport, *gatedConn) {
+	c := &gatedConn{}
+	c.shut()()
+	return &websocket.Transport{NetDial: func(network, addr string) (net.Conn, error) {
+		conn, err := net.Dial(network, addr)
+		if err != nil {
+			return nil, err
+		}
+		_ = conn.(*net.TCPConn).SetReadBuffer(4 << 10)
+		c.Conn = conn
+		return c, nil
+	}}, c
+}
+
+func heapInUse() int64 {
+	runtime.GC()
+	runtime.GC()
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return int64(m.HeapAlloc)
+}
+
+// TestStalledPeer: a peer that stops reading holds the budget of its session and no more,
+// and the message over the budget closes the session and frees it.
+func TestStalledPeer(t *testing.T) {
+	// budget is the default. The allocator rounds the size of a message up, here by a
+	// quarter at most.
+	const budget, allowed, freed = 8 << 20, 8<<20*5/4 + 1<<20, 1 << 20
+	stalls := map[string]func(t *testing.T, f *fixture) (s *Socket, reopen func()){
+		"websocket": func(_ *testing.T, f *fixture) (*Socket, func()) {
+			tr, conn := gated()
+			s := f.connect(f.dial(tr), "/")
+			return s, conn.shut()
+		},
+		"polling": func(_ *testing.T, f *fixture) (*Socket, func()) {
+			_, s := f.connectPoller()
+			return s, func() {}
+		},
+	}
+	payloads := map[string]parser.Packet{
+		"text":        event(`["t","` + strings.Repeat("x", 32<<10) + `"]`),
+		"attachments": event(`["b",{"_placeholder":true,"num":0}]`, make([]byte, 100<<10)),
+	}
+	for name, stall := range stalls {
+		for kind, pkt := range payloads {
+			t.Run(name+" "+kind, func(t *testing.T) {
+				f := start(t, Options{})
+				f.namespace("/")
+				s, reopen := stall(t, f)
+				defer reopen()
+				size := 0
+				g, err := encodeGroup(pkt, parser.Limits{})
+				require.NoError(t, err)
+				size = g.size
+				before := heapInUse()
+				queued := func() int {
+					s.ses.out.mu.Lock()
+					defer s.ses.out.mu.Unlock()
+					return s.ses.out.bytes
+				}
+				for queued()+size <= budget {
+					require.NoError(t, s.SendPacket(bg, pkt))
+				}
+				grown := heapInUse() - before
+				t.Logf("%d bytes queued, heap grown by %d", queued(), grown)
+				require.LessOrEqual(t, grown, int64(allowed))
+				require.Greater(t, grown, int64(budget/2), "the measurement misses the queue")
+
+				for err == nil { // on websocket the peer may take a message more
+					err = s.SendPacket(bg, pkt)
+				}
+				require.ErrorIs(t, err, ErrWriteBufferFull)
+				f.endedFor(s, "write buffer full")
+				require.Eventually(t, func() bool { return heapInUse()-before < freed }, waitFor, 10*time.Millisecond)
+			})
+		}
+	}
+}
+
+func TestServerEnd(t *testing.T) {
+	shutdown := func(f *fixture, ctx context.Context) <-chan error {
+		done := make(chan error, 1)
+		go func() { done <- f.srv.Shutdown(ctx) }()
+		return done
+	}
+	draining := func(t *testing.T, ses *session) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			ses.mu.Lock()
+			defer ses.mu.Unlock()
+			return ses.state == sessionDraining
+		}, waitFor, time.Millisecond)
+	}
+
+	t.Run("Shutdown over polling", func(t *testing.T) {
+		f := start(t, Options{AttachmentTimeout: 20 * time.Millisecond})
+		f.namespace("/")
+		f.namespace("/b")
+		p, s := f.connectPoller()
+		p.post(`451-["a",{"_placeholder":true,"num":0}]`) // its timer ends in the drain
+		require.NoError(t, s.SendPacket(bg, event(`["last"]`)))
+		done := shutdown(f, bg)
+		f.endedFor(s, "server shutting down")
+		draining(t, s.ses)
+		require.ErrorIs(t, s.SendPacket(bg, event(`["late"]`)), ErrSocketClosed)
+
+		// Nothing that arrives is answered or ends the drain.
+		for _, packets := range []string{"40/b,", "40/missing,", "41", `42["a"]`, "4malformed"} {
+			require.Equal(t, http.StatusOK, p.post(packets), packets)
+		}
+		time.Sleep(40 * time.Millisecond) // the attachment timer has passed
+		select {
+		case err := <-done:
+			t.Fatalf("Shutdown returned %v before the queue was sent", err)
+		default:
+		}
+		require.Equal(t, []string{`42["last"]`}, p.poll(), "no DISCONNECT and no answer")
+		require.NoError(t, receive(t, done))
+		require.Equal(t, "server shutting down", s.ses.conn.CloseReason())
+		require.Empty(t, f.log.all())
+		require.NoError(t, f.srv.Shutdown(bg))
+	})
+
+	t.Run("Shutdown over websocket", func(t *testing.T) {
+		f := start(t, Options{})
+		f.namespace("/")
+		f.namespace("/b")
+		tr, conn := gated()
+		p := f.dial(tr)
+		s := f.connect(p, "/")
+		reopen := conn.shut()
+		defer reopen()
+		const count = 120 // 6 MiB, more than the buffers of the connection
+		for range count {
+			require.NoError(t, s.SendPacket(bg, event(`["`+strings.Repeat("x", 50<<10)+`"]`)))
+		}
+		done := shutdown(f, bg)
+		draining(t, s.ses)
+		p.send("0/b,")
+		p.send("1")
+		reopen()
+		for range count {
+			require.True(t, strings.HasPrefix(p.next(), `2["xxx`))
+		}
+		require.Equal(t, "closed", p.next())
+		require.NoError(t, receive(t, done))
+		f.endedFor(s, "server shutting down")
+	})
+
+	// Shutdown has begun and has not reached the session.
+	t.Run("CONNECT before the drain of its session", func(t *testing.T) {
+		f := start(t, Options{})
+		f.namespace("/")
+		f.namespace("/b")
+		p, s := f.connectPoller()
+		require.NoError(t, s.SendPacket(bg, event(`["last"]`)))
+		f.srv.mu.Lock()
+		f.srv.closing = true
+		f.srv.mu.Unlock()
+		require.Equal(t, http.StatusOK, p.post("40/b,", "41/b,", "40/missing,"))
+		require.Equal(t, []string{`42["last"]`}, p.poll())
+		f.endedFor(s, "server shutting down")
+		require.Empty(t, f.log.all())
+	})
+
+	t.Run("handshakes", func(t *testing.T) {
+		f := start(t, Options{})
+		f.namespace("/")
+		p, s := f.connectPoller()
+		require.NoError(t, s.SendPacket(bg, event(`["last"]`)))
+		done := shutdown(f, bg)
+		draining(t, s.ses)
+		for method, want := range map[string]int{
+			http.MethodGet: http.StatusServiceUnavailable, http.MethodPost: http.StatusServiceUnavailable,
+			http.MethodOptions: http.StatusOK,
+		} {
+			rec := httptest.NewRecorder()
+			f.srv.ServeHTTP(rec, httptest.NewRequest(method, "/socket.io/?EIO=4&transport=polling", nil))
+			require.Equal(t, want, rec.Code, method)
+		}
+		require.Equal(t, []string{`42["last"]`}, p.poll())
+		require.NoError(t, receive(t, done))
+		for name, srv := range map[string]*Server{"nil": nil, "zero": {}} {
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/?sid=a", nil))
+			require.Equal(t, http.StatusServiceUnavailable, rec.Code, name)
+		}
+	})
+
+	t.Run("Shutdown at its deadline", func(t *testing.T) {
+		var forgotten, closedAfter atomic.Bool
+		a := &watchedAdapter{delAll: func() { forgotten.Store(true) }}
+		a.closing = func() error { closedAfter.Store(forgotten.Load()); return nil }
+		f := start(t, Options{Adapter: a.factory})
+		f.namespace("/")
+		_, s := f.connectPoller()
+		idle := f.dial(nil)
+		require.NoError(t, s.SendPacket(bg, event(`["never read"]`)))
+		ctx, cancel := context.WithCancel(bg)
+		done := shutdown(f, ctx)
+		require.Equal(t, "closed", idle.next(), "a session with an empty queue closes at once")
+		cancel()
+		require.ErrorIs(t, receive(t, done), context.Canceled)
+		f.endedFor(s, "server shutting down")
+		require.True(t, closedAfter.Load(), "the adapter was closed after its last DelAll")
+		require.NoError(t, f.srv.Shutdown(ctx), "nothing is left")
+	})
+
+	t.Run("an ended ctx without a queue", func(t *testing.T) {
+		f := start(t, Options{})
+		f.namespace("/")
+		_, s := f.connectPoller()
+		ctx, cancel := context.WithCancel(bg)
+		cancel()
+		require.NoError(t, f.srv.Shutdown(ctx))
+		require.False(t, s.Connected())
+	})
+
+	t.Run("Close", func(t *testing.T) {
+		overTransports(t, func(t *testing.T, tr transport.Transport) {
+			f := start(t, Options{})
+			f.namespace("/")
+			f.namespace("/b")
+			p := f.dial(tr)
+			s, b := f.connect(p, "/"), f.connect(p, "/b")
+			require.NoError(t, f.srv.Close())
+			require.False(t, s.Connected())
+			require.False(t, b.Connected())
+			f.endedFor(s, "server shutting down")
+			f.endedFor(b, "server shutting down")
+			require.Equal(t, "closed", p.next(), "no DISCONNECT")
+		})
+	})
+
+	// Close waits for a socket that another goroutine is ending, and closes the adapter
+	// after it.
+	t.Run("Close during Disconnect", func(t *testing.T) {
+		held, release := make(chan struct{}), make(chan struct{})
+		var left, closedAfter atomic.Bool
+		a := &watchedAdapter{
+			delAll:  func() { close(held); <-release; left.Store(true) },
+			closing: func() error { closedAfter.Store(left.Load()); return nil },
+		}
+		f := start(t, Options{Adapter: a.factory})
+		f.namespace("/")
+		s := f.connect(f.dial(nil), "/")
+		go func() { _ = s.Disconnect() }()
+		receive(t, held)
+		closed := make(chan error, 1)
+		go func() { closed <- f.srv.Close() }()
+		require.Eventually(t, func() bool {
+			s.ses.mu.Lock()
+			defer s.ses.mu.Unlock()
+			return s.ses.state == sessionClosed
+		}, waitFor, time.Millisecond)
+		select {
+		case err := <-closed:
+			t.Fatalf("Close returned %v before the socket had ended", err)
+		default:
+		}
+		close(release)
+		require.NoError(t, receive(t, closed))
+		require.False(t, s.Connected())
+		require.True(t, closedAfter.Load())
+	})
+
+	// Clients connect, send and leave while the server ends.
+	t.Run("under load", func(t *testing.T) {
+		for _, end := range []func(*Server) error{
+			(*Server).Close,
+			func(srv *Server) error { return srv.Shutdown(bg) },
+		} {
+			f := start(t, Options{})
+			f.namespace("/")
+			var peers []*peer
+			for range 4 {
+				peers = append(peers, f.dial(nil), f.dial(&polling.Transport{}))
+			}
+			var wg sync.WaitGroup
+			for _, p := range peers {
+				wg.Go(func() {
+					for range 20 {
+						p.send("0")
+						p.send(`2["x"]`)
+						p.send("1")
+					}
+				})
+			}
+			require.NotEqual(t, "closed", peers[0].next())
+			require.NoError(t, end(f.srv))
+			for _, c := range f.srv.namespaces {
+				require.Empty(t, c.nsp.adapter.(*memoryAdapter).sids, "sockets after the end")
+			}
+			require.Eventually(t, func() bool { // a reader can still be closing its transport
+				f.srv.mu.Lock()
+				defer f.srv.mu.Unlock()
+				return len(f.srv.sessions) == 0
+			}, waitFor, time.Millisecond)
+			require.NotContains(t, strings.Join(f.log.all(), "\n"), "WARN", "no packet is a violation")
+			wg.Wait()
+		}
+	})
+}
+
+func TestClip(t *testing.T) {
+	for _, tt := range []struct {
+		in   string
+		n    int
+		want string
+	}{{"abc", 3, "abc"}, {"abcd", 3, "abc"}, {"aéé", 4, "aé"}, {"é", 1, ""}, {"日本", 5, "日"}} {
+		require.Equal(t, tt.want, clip(tt.in, tt.n))
+	}
+}

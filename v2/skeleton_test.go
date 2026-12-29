@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"testing"
 	"time"
@@ -45,7 +43,7 @@ func TestSkeletonRuntimeIsExplicitlyUnavailable(t *testing.T) {
 		"RequestAck": socketAckErr, "Emit": e.Emit(ctx, s, ""),
 		"Event.Handle": e.Handle(n, nil), "Event.HandleClient": e.HandleClient(nil, nil),
 		"AckEvent.Handle": a.Handle(n, nil), "AckEvent.HandleClient": a.HandleClient(nil, nil),
-		"Use": n.Use(nil), "OnRaw": n.OnRaw(nil), "SendPacket": s.SendPacket(ctx, parser.Packet{}),
+		"Use": n.Use(nil), "OnRaw": n.OnRaw(nil),
 		"Join": s.Join("room"), "Leave": s.Leave("room"),
 		"Auth": sio.Auth[string](nil)(ctx, s, nil),
 	}
@@ -159,21 +157,9 @@ func TestBroadcastOperatorIsImmutable(t *testing.T) {
 	}
 }
 
-// TestSkeletonServeHTTPAndHookConstructors pins that the http.Handler and the hook
-// constructors of the skeleton claim no behaviour: the handler answers 501 and the
-// constructors return nil, which is "no observer".
-func TestSkeletonServeHTTPAndHookConstructors(t *testing.T) {
-	srv, err := sio.NewServer(sio.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = srv.Close() })
-	var h http.Handler = srv
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/socket.io/?EIO=4&transport=polling", nil))
-	if rec.Code != http.StatusNotImplemented {
-		t.Fatalf("status %d, want %d", rec.Code, http.StatusNotImplemented)
-	}
+// TestSkeletonHookConstructors pins that the hook constructors claim no behaviour: they
+// return nil, which is "no observer".
+func TestSkeletonHookConstructors(t *testing.T) {
 	if sio.ChainHooks(&sio.Hooks{}, nil) != nil || sio.LoggingHooks(slog.Default()) != nil {
 		t.Fatal("the skeleton hook constructors returned an observer")
 	}

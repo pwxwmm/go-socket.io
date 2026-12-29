@@ -10,8 +10,10 @@ import (
 
 // Namespace is a Socket.IO namespace. Server.Namespace is the only call that creates
 // one, and the server owns its adapter: Server.Shutdown or Server.Close closes it. A
-// namespace holds no sockets or handlers yet.
+// client that sends a CONNECT to a namespace gets a Socket at once: a namespace has no
+// middleware and no handlers yet.
 type Namespace struct {
+	srv     *Server // nil only in the zero Namespace
 	name    string
 	local   LocalSockets // nil only in the zero Namespace
 	adapter Adapter      // set before the namespace is registered
@@ -87,8 +89,8 @@ func (*Namespace) Hooks() *Hooks { return nil }
 // LocalSockets returns the seam an adapter uses to reach the sockets of this server,
 // for adapters in other modules. It is never nil for a namespace that Server.Namespace
 // creates, from the call of the adapter factory on, and nil for a nil or zero Namespace.
-// No socket connects yet (roadmap 2.3S), so Deliver returns ErrSocketClosed and Snapshot
-// false for every ID, as for a socket that is gone.
+// It does not reach the connected sockets yet (roadmap 2.3S): Deliver returns
+// ErrSocketClosed and Snapshot false for every ID, as for a socket that is gone.
 func (n *Namespace) LocalSockets() LocalSockets {
 	if n == nil {
 		return nil
@@ -96,7 +98,7 @@ func (n *Namespace) LocalSockets() LocalSockets {
 	return n.local
 }
 
-// noSockets is the LocalSockets of a namespace without sockets.
+// noSockets is the LocalSockets of a namespace until roadmap 2.3S connects it to the sockets.
 type noSockets struct{}
 
 func (noSockets) Deliver(context.Context, SocketID, parser.Packet) error { return ErrSocketClosed }

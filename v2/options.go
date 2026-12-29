@@ -23,6 +23,14 @@ import (
 // OutboundQueueGroups bounds what a session has queued and not yet written. Over polling
 // everything emitted within one poll round trip has to fit, or the session is closed; the
 // memory bound is OutboundQueueBytes.
+//
+// A message also has to fit in Engine.MaxPayload, where the type byte of a text message
+// counts: over websocket, one that MaxEventBytes admits and the transport does not carry
+// closes its session with "transport error".
+//
+// The server calls the handler of Logger while it holds none of its locks, but also on the
+// goroutine that reads the connection of a client. A handler that blocks delays the
+// heartbeat of that client, whose session can end with "ping timeout".
 type Options struct {
 	Logger                *slog.Logger
 	Engine                engineio.Options
