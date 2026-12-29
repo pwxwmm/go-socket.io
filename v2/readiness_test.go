@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -269,6 +270,38 @@ func TestNamespaceReadiness(t *testing.T) {
 		f.settled(t, time.Now(), 1)
 	})
 
+	// A factory that calls runtime.Goexit, as t.FailNow does, does not return.
+	run(t, "FactoryEndsItsGoroutine", func(t *testing.T) {
+		f := newFakeFactory(func(ctx context.Context, call int) error {
+			switch call {
+			case 1:
+				time.Sleep(time.Second)
+				runtime.Goexit()
+			case 3:
+				<-ctx.Done()
+				runtime.Goexit()
+			}
+			return nil
+		})
+		srv := newServer(t, f)
+		for _, c := range []<-chan outcome{call(bg, srv, "/a"), call(bg, srv, "/a")} {
+			got := <-c
+			require.ErrorContains(t, got.err, `"/a"`)
+			require.NotErrorIs(t, got.err, sio.ErrNamespaceClosed)
+		}
+		_, err := srv.Namespace(bg, "/a")
+		require.NoError(t, err)
+		require.EqualValues(t, 2, f.calls.Load())
+
+		late := call(bg, srv, "/late")
+		synctest.Wait()
+		quickly(t, func() { require.NoError(t, srv.Shutdown(bg)) })
+		got := <-late
+		require.ErrorIs(t, got.err, sio.ErrNamespaceClosed)
+		require.ErrorContains(t, got.err, `"/late"`)
+		f.settled(t, time.Now(), 1)
+	})
+
 	run(t, "R5", func(t *testing.T) {
 		release := make(chan struct{})
 		f := newFakeFactory(func(_ context.Context, call int) error {
@@ -473,6 +506,7 @@ func TestNamespaceReadiness(t *testing.T) {
 			srv := newServer(t, f)
 			inner, cancel := context.WithCancel(bg)
 			ctx := &lateContext{Context: inner, end: func() {
+				<-f.contexts
 				require.NoError(t, srv.Shutdown(bg)) // returns once the creation has failed
 				cancel()
 			}}

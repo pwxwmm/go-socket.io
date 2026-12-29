@@ -146,14 +146,22 @@ func (s *Server) ending() bool {
 	return s.closing
 }
 
-// create calls the adapter factory and settles c with its result.
+// create calls the adapter factory and settles c with its result. It does not call the
+// factory when shutdown began first.
 func (s *Server) create(c *creation, name string) {
 	n := &Namespace{name: name, local: noSockets{}}
-	adapter, err := s.opts.Adapter(s.ctx, n)
+	var adapter Adapter
+	var err error
+	// Deferred, because a factory that ends its goroutine does not return here.
+	defer func() { s.settle(c, n, adapter, err) }()
+	if s.ending() {
+		return
+	}
+	err = errors.New("the adapter factory ended its goroutine")
+	adapter, err = s.opts.Adapter(s.ctx, n)
 	if err == nil && adapter == nil {
 		err = errors.New("the adapter factory returned no adapter")
 	}
-	s.settle(c, n, adapter, err)
 }
 
 // settle ends the creation c of n with the result of the factory. Whether the adapter is
@@ -183,12 +191,14 @@ func (s *Server) settle(c *creation, n *Namespace, adapter Adapter, err error) {
 }
 
 // discard closes the adapter of a creation that shutdown overtook and returns the error of
-// that creation.
+// that creation. adapter and err are nil when the factory was not called.
 func (s *Server) discard(name string, adapter Adapter, err error) error {
 	if err != nil {
 		return fmt.Errorf("socketio: namespace %q: %w: %w", name, ErrNamespaceClosed, err)
 	}
-	s.closeAdapter(name, adapter)
+	if adapter != nil {
+		s.closeAdapter(name, adapter)
+	}
 	return fmt.Errorf("socketio: namespace %q: %w", name, ErrNamespaceClosed)
 }
 

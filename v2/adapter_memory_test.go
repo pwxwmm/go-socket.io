@@ -497,6 +497,37 @@ func TestMemoryAdapterLockOrder(t *testing.T) {
 	}
 }
 
+// TestCreationAfterShutdownBegan runs a creation whose goroutine starts only after Close
+// returned: it calls no factory, and its callers get ErrNamespaceClosed.
+func TestCreationAfterShutdownBegan(t *testing.T) {
+	calls := 0
+	srv, err := NewServer(Options{Adapter: func(context.Context, *Namespace) (Adapter, error) {
+		calls++
+		return newMemoryAdapter(noSockets{}), nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The part of Server.creation that precedes the goroutine.
+	c := &creation{ready: make(chan struct{})}
+	srv.namespaces["/a"] = c
+	srv.running++
+	if err := srv.Close(); err != nil {
+		t.Fatal(err)
+	}
+	srv.create(c, "/a")
+	<-c.ready
+	if calls != 0 || c.nsp != nil {
+		t.Fatalf("%d factory calls after Close and namespace %v, want none", calls, c.nsp)
+	}
+	if !errors.Is(c.err, ErrNamespaceClosed) || !strings.Contains(c.err.Error(), `"/a"`) {
+		t.Fatalf("error %v, want ErrNamespaceClosed naming the namespace", c.err)
+	}
+	if err := srv.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMemoryAdapterCloseAndServerSideEmit(t *testing.T) {
 	local := newFakeLocal("a")
 	a := newMemoryAdapter(local)
