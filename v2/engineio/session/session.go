@@ -26,9 +26,11 @@ type Pauser interface {
 	Resume()
 }
 
-// upgrader is a connection that is told while an upgrade is replacing it.
+// upgrader is a connection that is told while an upgrade is replacing it, and that can fail
+// in the meantime.
 type upgrader interface {
 	SetUpgrading(on bool)
+	Closed() bool
 }
 
 type Session struct {
@@ -657,6 +659,9 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 		return
 	}
 	p.Pause()
+	if u, ok := old.(upgrader); ok && u.Closed() {
+		return // its reader delivers what it has received and ends the session
+	}
 	if !s.switchTransport(t, conn) {
 		return
 	}

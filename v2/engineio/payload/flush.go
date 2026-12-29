@@ -262,7 +262,7 @@ func (p *Payload) collect(ctx context.Context, f *flush) (paused bool, err error
 
 		if err := ctx.Err(); err != nil {
 			cancelled := !errors.Is(err, context.DeadlineExceeded)
-			if cancelled && (!p.upgrading.Load() || !noops) {
+			if cancelled && (p.upgrading.Load() == 0 || !noops) {
 				return false, p.expire(f, errPollCancelled)
 			}
 			if queued+open == 0 {

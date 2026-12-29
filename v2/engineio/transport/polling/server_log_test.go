@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -106,6 +107,20 @@ func TestServerFlushLevels(t *testing.T) {
 		require.NoError(t, conn.Close())
 		poll(conn, refused)
 		assert.Equal(t, []string{warn, unknown}, levels(rec))
+	})
+
+	t.Run("failure of an accepted packet", func(t *testing.T) {
+		rec := logtest.NewRecorder()
+		logtest.SetDefault(t, rec)
+		conn := handshakeConn()
+		done := make(chan struct{})
+		go func() { defer close(done); poll(conn, failed) }()
+		w, err := conn.NextWriter(frame.String, packet.MESSAGE) // returns once that poll waits
+		require.NoError(t, err)
+		expired(conn)
+		require.ErrorIs(t, w.Close(), os.ErrDeadlineExceeded)
+		<-done
+		assert.Equal(t, []string{warn}, levels(rec))
 	})
 
 	// The overlap ends the connection; the waiting poll gets its last packet and no record.

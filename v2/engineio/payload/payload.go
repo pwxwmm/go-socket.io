@@ -19,17 +19,16 @@ const DefaultMaxPayload = 1 << 20
 // Payload carries Engine.IO v4 polling payloads between HTTP requests and the
 // packet reader and writer of one session.
 type Payload struct {
-	close     chan struct{}
-	closeOnce sync.Once
-	discarded atomic.Bool // Close was called: a received body is not read any more
-	err       atomic.Value
+	close       chan struct{}
+	closeOnce   sync.Once
+	discard     chan struct{} // closed when no body is read any more: by Close, or NextReader has reported the end
+	discardOnce sync.Once
+	err         atomic.Value
 
 	pauser *pauser
 
 	readLimit    int
-	readMu       sync.Mutex    // orders the hand-over of a body and the end of the reader
-	readEnded    bool          // guarded by readMu; NextReader has reported the end
-	readerChan   chan []Packet // capacity 1; the body received and not yet taken
+	readerChan   chan []Packet
 	feeding      int32
 	readError    chan error
 	readDeadline atomic.Value
@@ -41,7 +40,7 @@ type Payload struct {
 	writeDeadline atomic.Value
 	queue         queue
 	waiting       atomic.Int32 // NextWriter calls waiting for a FlushOut
-	upgrading     atomic.Bool  // SetUpgrading
+	upgrading     atomic.Int32 // SetUpgrading(true) calls not yet undone
 }
 
 // New returns a new payload. readLimit bounds one body fed in and writeLimit one
@@ -53,9 +52,10 @@ func New(readLimit, writeLimit int) *Payload {
 	}
 	ret := &Payload{
 		close:      make(chan struct{}),
+		discard:    make(chan struct{}),
 		pauser:     newPauser(),
 		readLimit:  readLimit,
-		readerChan: make(chan []Packet, 1),
+		readerChan: make(chan []Packet),
 		readError:  make(chan error),
 		writerChan: make(chan *flush),
 	}
@@ -84,7 +84,8 @@ func (p *Payload) SetWriteLimit(n int) {
 //
 // If Close called when FeedIn, it returns io.EOF.
 // If the payload fails when FeedIn, a body received in full stays readable: NextReader
-// returns its packets before the failure, and FeedIn returns nil without waiting for them.
+// returns its packets before the failure. FeedIn returns nil once they are read, or the
+// failure when Close drops them.
 // If have Pause-ed when FeedIn, it returns ErrPaused.
 // If NextReader has timeout, it returns ErrTimeout.
 // If the body exceeds the read limit, it returns an error wrapping ErrTooLarge;
@@ -117,40 +118,28 @@ func (p *Payload) FeedIn(r io.Reader) error {
 		return p.Fail("read", err) // wakes NextReader, which returns the stored error
 	}
 
-	p.readMu.Lock()
-	if p.discarded.Load() || p.readEnded {
-		p.readMu.Unlock()
-		return p.load()
-	}
-	p.readerChan <- packets // never blocks: the previous FeedIn left it empty
-	p.readMu.Unlock()
-
+	feed, taken := p.readerChan, (chan error)(nil)
 	for {
 		after, ok := p.readTimeout()
 		if !ok {
-			select {
-			case <-p.readerChan: // not taken: it is not delivered later
-			default:
-			}
 			return p.Store("read", errTimeout)
 		}
 
 		select {
 		case <-after:
 			// it may changed during wait, need check again
-			continue
 
-		case err := <-p.readError:
+		case feed <- packets:
+			feed, taken = nil, p.readError
+
+		case err := <-taken:
 			if err == nil {
 				return nil
 			}
 			return p.Store("read", err)
 
-		case <-p.close:
-			if p.discarded.Load() {
-				return p.load()
-			}
-			return nil
+		case <-p.discard:
+			return p.load()
 		}
 	}
 }
@@ -228,8 +217,8 @@ func (p *Payload) Resume() {
 // return are dropped.
 // It can call in multi-goroutine.
 func (p *Payload) Close() error {
-	p.discarded.Store(true)
 	p.end()
+	p.dropBodies()
 	return nil
 }
 
@@ -243,6 +232,13 @@ func (p *Payload) Fail(op string, err error) error {
 	return err
 }
 
+// dropBodies ends every FeedIn whose body has not been read.
+func (p *Payload) dropBodies() {
+	p.discardOnce.Do(func() {
+		close(p.discard)
+	})
+}
+
 func (p *Payload) end() {
 	p.closeOnce.Do(func() {
 		close(p.close)
@@ -252,9 +248,14 @@ func (p *Payload) end() {
 // SetUpgrading tells the payload that its session is moving to another transport. While it
 // is, a cancelled FlushOut that holds no message only ends, as when the deadline of its
 // context passes: the peer may drop its poll as soon as it stops polling, and the server can
-// learn of that before it reads UPGRADE from the other connection.
+// learn of that before it reads UPGRADE from the other connection. The caller undoes each
+// call with true by one with false; an upgrade can start before the previous one has.
 func (p *Payload) SetUpgrading(on bool) {
-	p.upgrading.Store(on)
+	if on {
+		p.upgrading.Add(1)
+	} else {
+		p.upgrading.Add(-1)
+	}
 }
 
 // Closed reports whether Close or Fail has been called or a failure has closed the payload.
@@ -307,28 +308,24 @@ func (p *Payload) writeTimeout() (<-chan time.Time, bool) {
 	return time.After(wait), true
 }
 
-// received returns the packets of a body that waits to be read, or the failure of a closed
-// payload without one, or neither.
-func (p *Payload) received() ([]Packet, error) {
-	p.readMu.Lock()
-	defer p.readMu.Unlock()
-	if !p.Closed() {
-		return nil, nil
-	}
-	if !p.discarded.Load() {
+// ended returns the packets of a body that waits to be read on a closed payload, or its failure.
+func (p *Payload) ended() ([]Packet, error) {
+	select {
+	case <-p.discard:
+	default:
 		select {
 		case packets := <-p.readerChan:
 			return packets, nil
 		default:
 		}
 	}
-	p.readEnded = true
+	p.dropBodies()
 	return nil, p.load()
 }
 
 func (p *Payload) getReader() ([]Packet, error) {
-	if packets, err := p.received(); packets != nil || err != nil {
-		return packets, err
+	if p.Closed() {
+		return p.ended()
 	}
 
 	if ok := p.pauser.Working(); !ok {
@@ -343,7 +340,7 @@ func (p *Payload) getReader() ([]Packet, error) {
 		}
 		select {
 		case <-p.close:
-			return p.received()
+			return p.ended()
 		case <-p.pauser.PausedTrigger():
 			return nil, newOpError("payload", errPaused)
 		case <-after:
@@ -355,23 +352,14 @@ func (p *Payload) getReader() ([]Packet, error) {
 }
 
 func (p *Payload) putReader(err error) error {
-	closed := func() error {
-		if p.discarded.Load() {
-			return p.load()
-		}
-		return nil // the body was read; the next getReader returns the failure
-	}
-	if p.Closed() {
-		return closed()
-	}
 	for {
 		after, ok := p.readTimeout()
 		if !ok {
 			return p.Store("read", errTimeout)
 		}
 		select {
-		case <-p.close:
-			return closed()
+		case <-p.discard:
+			return p.load()
 		case <-after:
 			continue
 		case p.readError <- err:

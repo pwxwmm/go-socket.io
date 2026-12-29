@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -437,8 +439,23 @@ func TestFlushOutContextCancelled(t *testing.T) {
 }
 
 // TestFlushOutContextDeadline: a context whose deadline passes while no packet waits ends the
-// FlushOut with a NOOP, and the payload goes on.
+// FlushOut with a NOOP, and the payload goes on. A writer that holds a ticket is waited for.
 func TestFlushOutContextDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := New(0, 0)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		defer cancel()
+		var body bytes.Buffer
+		flushed := make(chan error, 1)
+		go func() { flushed <- p.FlushOutContext(ctx, &body) }()
+		w, err := p.NextWriter(frame.String, packet.MESSAGE)
+		require.NoError(t, err)
+		time.Sleep(time.Second) // the deadline passes
+		require.NoError(t, w.Close())
+		require.NoError(t, <-flushed)
+		assert.Equal(t, "4", body.String())
+	})
+
 	p := New(0, 0)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 	defer cancel()
@@ -454,48 +471,56 @@ func TestFlushOutContextDeadline(t *testing.T) {
 }
 
 // TestEndKeepsReceivedBody: a body received in full before the payload fails is read before
-// the failure, and its FeedIn returns nil without waiting for the reader. Close drops a body
-// that the reader has not started, and FeedIn returns io.EOF.
+// the failure, and its FeedIn returns nil. Close, also after a failure, drops the packets that
+// the reader has not started, and FeedIn returns the error that ended the payload.
 func TestEndKeepsReceivedBody(t *testing.T) {
 	failure := errors.New("poll lost")
-	for _, started := range []bool{false, true} { // whether the first packet is being read
-		for _, fail := range []bool{true, false} {
-			p := New(0, 0)
-			fed := make(chan error, 1)
-			go func() { fed <- p.FeedIn(strings.NewReader("4a\x1e4b")) }()
-			var got []string
-			next := func() error {
-				_, _, r, err := p.NextReader()
-				if err != nil {
-					return err
-				}
-				data, err := io.ReadAll(r)
-				require.NoError(t, err)
-				got = append(got, string(data))
-				return r.Close()
-			}
-			if started {
-				require.NoError(t, next())
-			} else {
-				require.Eventually(t, func() bool { return len(p.readerChan) == 1 }, 5*time.Second, time.Millisecond)
-			}
+	for _, tc := range []struct {
+		name        string
+		fail, close bool
+		fed         error
+	}{{"fail", true, false, nil}, {"close", false, true, io.EOF}, {"fail and close", true, true, failure}} {
+		for _, started := range []bool{false, true} { // whether the first packet is being read
+			t.Run(fmt.Sprintf("%s/started %v", tc.name, started), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					p := New(0, 0)
+					fed := make(chan error, 1)
+					go func() { fed <- p.FeedIn(strings.NewReader("4a\x1e4b")) }()
+					next := func() (string, error) {
+						_, _, r, err := p.NextReader()
+						if err != nil {
+							return "", err
+						}
+						data, err := io.ReadAll(r)
+						require.NoError(t, err)
+						return string(data), r.Close()
+					}
+					want := []string{"a", "b"}
+					if started {
+						got, err := next()
+						require.NoError(t, err)
+						require.Equal(t, "a", got)
+						want = want[1:]
+					}
+					synctest.Wait() // FeedIn waits for the reader
 
-			if !fail {
-				require.NoError(t, p.Close())
-				require.ErrorIs(t, result(t, fed), io.EOF)
-				if !started {
-					require.ErrorIs(t, next(), io.EOF)
-				}
-				continue
-			}
-			require.ErrorIs(t, p.Fail("write", failure), failure)
-			require.NoError(t, result(t, fed))
-			for len(got) < 2 {
-				require.NoError(t, next())
-			}
-			assert.Equal(t, []string{"a", "b"}, got)
-			require.ErrorIs(t, next(), failure)
-			require.ErrorIs(t, p.FeedIn(strings.NewReader("4c")), failure)
+					if tc.fail {
+						require.ErrorIs(t, p.Fail("write", failure), failure)
+					}
+					if tc.close {
+						require.NoError(t, p.Close())
+					} else {
+						for _, data := range want {
+							got, err := next()
+							require.NoError(t, err)
+							require.Equal(t, data, got)
+						}
+						_, err := next()
+						require.ErrorIs(t, err, failure)
+					}
+					require.ErrorIs(t, <-fed, tc.fed)
+				})
+			})
 		}
 	}
 }
@@ -526,18 +551,27 @@ func TestFlushOutContextCancelledUpgrading(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := New(0, 0)
 			p.SetUpgrading(true)
+			p.SetUpgrading(true)
+			p.SetUpgrading(false) // the end of an earlier upgrade
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
+			var body bytes.Buffer
+			var out io.Writer = failingWriter{errors.New("broken pipe")}
+			if tc.failed {
+				out = &body // a write to a peer that has just gone can succeed
+			}
 			flushed := make(chan error, 1)
-			go func() { flushed <- p.FlushOutContext(ctx, failingWriter{errors.New("broken pipe")}) }()
+			go func() { flushed <- p.FlushOutContext(ctx, out) }()
 			if tc.held {
 				w, err := p.NextWriter(frame.String, tc.pt)
 				require.NoError(t, err)
 				cancel()
-				assert.Equal(t, tc.failed, w.Close() != nil)
+				err = w.Close()
+				assert.Equal(t, tc.failed, errors.Is(err, errPollCancelled), err)
 			}
 			cancel()
 			require.Error(t, result(t, flushed), "the peer has gone")
+			assert.Empty(t, body.String())
 			assert.Equal(t, tc.failed, p.Closed())
 		})
 	}
