@@ -41,7 +41,7 @@ a number, Unix milliseconds.
 | `all_sockets` | `Socket[]` | development | **replaces** every socket, room and client, at any time; selects the namespace the pages show, which no other event does |
 | `socket_connected` | `Socket`, time | development | adds the socket; ignored for a known ID, except in the event list |
 | `socket_updated` | `{id, nsp, data}` or `{id, nsp, transport}` | development | deep-merged into a known socket: a removed object key stays visible, and arrays merge by index, so `["x","y"]` followed by `["z"]` shows `["z","y"]` |
-| `socket_disconnected` | `nsp`, `id`, `reason` strings, time | development | removes the socket |
+| `socket_disconnected` | `nsp`, `id`, `reason` strings, time | development | removes the socket; `reason` is only shown |
 | `room_joined` | `nsp`, `room`, `id` strings, time | development | adds the socket to the room **without a duplicate check** |
 | `room_left` | `nsp`, `room`, `id` strings, time | development | removes the socket from the room and an empty room |
 | `event_received` | `nsp`, `id` strings, `args` array, time | development | event list |
@@ -82,6 +82,10 @@ The aggregated types are `rawConnection`, `rawDisconnection` (with the Engine.IO
 as `subType`), `packetsIn`, `packetsOut`, `bytesIn` and `bytesOut`. Packets and bytes count
 Engine.IO MESSAGE packets with a non-empty payload; bytes exclude the packet type and base64.
 `subType` is absent for the other types.
+
+`reason` of `socket_disconnected` is the disconnect reason of ROADMAP 2.3 (*Disconnect
+reasons*). `connect timeout` does not occur, because it ends sockets whose CONNECT was not
+acknowledged, and these are not reported.
 
 Counting starts when the module admits the first admin client and stops when the last one
 leaves. The session and the CONNECT of the first admin client are therefore not counted; its
@@ -132,7 +136,9 @@ and requests no acknowledgement; the result of a command is visible through live
   own with `CommandTimeout`, which does not end with the socket of the admin, so a client may
   disconnect itself together with others. When it expires, the loop over the local sockets
   and the publication stop, what was applied stays applied and reaches the UI as live
-  updates, and the UI gets no error.
+  updates, and the UI gets no error. Commands wait in the handler queue of the socket like
+  every event; above its limits the session closes with `handler queue full`, and the UI
+  reconnects.
 - Each ignored command writes one DEBUG record, each executed one INFO, each failed or
   partial one WARN ([Log records](#log-records)).
 
@@ -175,6 +181,7 @@ count a restarted server twice until the page is reloaded.
 | `socket_updated` precedes `socket_connected` for data set in a middleware | not sent; `socket_connected` carries the data | the UI ignores it |
 | changing a member of `socket.data` is observed | `SetData` is; mutating the stored value is not | Go values have no change notification |
 | the sockets of a closed session: each `socket_disconnected`, then each `room_left` | per socket, see [Order](#order) | each socket ends under its own lock |
+| a session that the server closes for a bad packet: reason `forced close`, `forced server close` or `transport error` | `parse error`; `write buffer full` and `handler queue full` for the limits | the reasons of the v2 runtime (ROADMAP 2.3) |
 | bulk operations and `all_sockets` follow the order of connection | no order between sockets | the adapter keeps none |
 | `namespaces` in the order of creation | sorted by name | stable without a creation order in the API |
 | a command to a namespace that does not exist creates it | ignored | see *Namespace* above |
@@ -240,11 +247,14 @@ a command.
 
 - `Instrument` wraps `Options.Adapter`. The wrapped factory, called for the admin namespace,
   registers the middleware, `OnConnect` and `OnRaw` of the module before it returns, and a
-  namespace accepts a CONNECT only after its factory returned. The namespace therefore never
+  namespace accepts a CONNECT only after its factory returned (ROADMAP 2.2, *Registration in
+  the factory*). The namespace therefore never
   exists without the check, whoever creates it. Until `Start` has succeeded the middleware
   rejects every client.
 - The middleware marks a socket after a successful check and removes the mark when the context
-  of the socket ends. Every send and every command handler tests the mark; a socket without it
+  of the socket ends, which every end of a socket does at once: a rejection by a later
+  middleware, a deadline, or a second CONNECT that ends a pending one (ROADMAP 2.3, *Packets by
+  state*). Every send and every command handler tests the mark; a socket without it
   is disconnected and gets nothing.
 - The module owns the namespace: a registration of `OnConnect` or `OnRaw` by the application
   fails as a duplicate, and its middleware runs after that of the module.
@@ -294,8 +304,8 @@ own `AuthFunc`.
   repeats its credentials on a reconnection, which creates another session.
 - Credentials and session IDs are never logged, never stored in `SetData` and never sent to
   another admin client. Packets of the admin namespace have an empty preview
-  (`PacketInfo.Preview`), also when `PayloadPreviewBytes` is set: `Instrument` excludes the
-  namespace, see [Hooks](#hooks-reused-from-stage-24).
+  (`PacketInfo.Preview`), also when `PayloadPreviewBytes` is set: `Instrument` adds the
+  namespace to `Options.PreviewExclude`, see [Hooks](#hooks-reused-from-stage-24).
 
 A session ID is a bearer token without an identity: the store does not know whose it is, and
 the records of commands name the socket, not a user. Changing the password ends neither a
@@ -460,8 +470,9 @@ observed state holds it for reading, from the change to the return of the observ
   so the changes of a socket are ordered. Emitting and dispatching do not take the boundary.
 - The lock order is: lock of the socket, boundary, and under it the lock of the adapter or
   the locks that `Observer.Notify` takes, which are never held together. A change enters the
-  boundary once. `Snapshot` takes no socket lock and no namespace or server lock inside the
-  boundary: under the write lock no writer of that state runs.
+  boundary once, and no other lock is acquired inside it, that of the session included.
+  `Snapshot` needs neither a socket lock nor a namespace or server lock there: under the write
+  lock no writer of that state runs.
 - `Observe`, `stop` and `Snapshot` wait until the running callbacks have returned, and while
   they wait every change of the server waits. They are not called from `Notify` or while
   holding a lock that `Notify` takes.
@@ -474,8 +485,11 @@ observed state holds it for reading, from the change to the return of the observ
   the rooms it was in, inside one read section. There is no separate report for these rooms.
 - `ObserveRoomJoined` and `ObserveRoomLeft` report actual changes. `Adapter` does not return
   them, so the root compares with `SocketRooms`, and only while an observer is registered.
-- No application code runs under the boundary: `Data` is encoded by `Socket.Snapshot` later
-  and may be newer than W, which the following `ObserveDataUpdated` repeats.
+- No application code runs under the boundary (ROADMAP 2.3, *No application code under a
+  lock*). `Observer.Notify` is the exception named there and keeps its rules: the callback of
+  the module takes short locks of its own, does not log, encode or redact, and calls nothing
+  of the server. `Data` is encoded by `Socket.Snapshot` later and may be newer than W, which
+  the following `ObserveDataUpdated` repeats.
 
 The module keeps the same order. One mutex serializes the arrival of the first development
 client with `Observe` and the departure of the last with `stop`; `Notify` never takes it. The
@@ -501,8 +515,9 @@ transport of each session, and nothing else.
   built from the returned options, for a second `Start`, and for a second server built from
   the same options, whose admin namespace cannot be created. The hooks cannot tell two such
   servers apart, so until then the counts mix both.
-- A worker follows `Socket.Context`, not `OnDisconnect`: that callback does not run for a
-  CONNECT that is rejected at `ConnectTimeout` after `OnConnect` had started the worker.
+- A worker starts in `OnConnect` and follows `Socket.Context`, not `OnDisconnect`. Both report
+  every end after an `OnConnect` that returned nil, one before the CONNECT ack included, but
+  `OnDisconnect` runs only after the command that is running has returned.
 - `Server.Shutdown` and `Server.Close` end the admin clients like all others, at the
   transport, and the UI reconnects to the restarted server. A page that logged in through the
   form repeats its credentials. After a page load it has only the session ID, which
@@ -674,8 +689,9 @@ type LocalCommander interface {
 }
 ```
 
-An `AdapterFactory` may register middleware and callbacks on the namespace it receives; they
-are in force when the namespace is registered.
+`MemoryAdapter` is declared by stage B3, the others by B1 and B2. `Instrument` relies on ROADMAP
+2.2, *Registration in the factory*: what the wrapped factory registers on the namespace it
+receives is in force for the first CONNECT.
 
 **Command semantics.**
 
@@ -693,7 +709,9 @@ are in force when the namespace is registered.
 - `DisconnectSockets` returns when the sockets have ended, before their queues are drained
   and before `OnDisconnect` ran, so an admin may disconnect itself. For a socket whose CONNECT
   is not answered yet the disconnection is recorded, as `Socket.Disconnect` does then (ROADMAP
-  2.3, *Choices of the runtime*), and the socket is counted.
+  2.3, *Choices of the runtime*), and the socket is counted. A socket whose handler still runs
+  counts toward the 64 ended sockets of its session; above them the session closes (ROADMAP
+  2.3, *Resource limits*), also for `closeSession` false.
 - The memory adapter never publishes. Built over a `LocalSockets` without `LocalCommander`, it
   returns an error matching `errors.ErrUnsupported`.
 
@@ -731,13 +749,11 @@ atomic load per event and no allocation, and one uncontended read lock per state
 | packet and byte counts | `engineio.Hooks.PacketRead` and `PacketWrite`, `PacketInfo.Bytes` of MESSAGE packets |
 | `clientsCount` | `Server.Count` |
 
-Two of them are requirements on stage 2.4E, which declares and fires these hooks:
-
-- `PacketInfo.Bytes` is the size of the payload without the packet type and before base64, and
-  `PacketRead` and `PacketWrite` fire for every packet;
-- a namespace can be excluded from previews: `PacketInfo.Preview` of its packets is empty in
-  both directions. `Instrument` excludes the admin namespace, whose `session` event carries a
-  credential.
+The module relies on two rules of ROADMAP 2.4: `PacketRead` and `PacketWrite` fire for every
+packet, with the size of the payload without the packet type and before base64 in
+`PacketInfo.Bytes` (2.4E); and the packets of a namespace in `socketio.Options.PreviewExclude`
+have an empty `PacketInfo.Preview` in both directions (2.4S). `Instrument` adds the admin
+namespace to that list, because its `session` event carries a credential.
 
 The Socket.IO hooks do not suffice. `ConnectEnd` and `Disconnect` run outside the boundary,
 the second only after the running handler returned, so they cannot be ordered against a
@@ -766,7 +782,8 @@ Contract of 5L-B, not declared yet. The module path is
 package admin
 
 // Instrument returns a copy of opts for one call of NewServer, with the hooks of the module
-// chained after its own and its adapter factory wrapped. It validates both arguments and
+// chained after its own, its adapter factory wrapped and the admin namespace excluded from
+// packet previews. It validates both arguments and
 // starts nothing.
 func Instrument(opts socketio.Options, cfg Options) (socketio.Options, *Admin, error)
 
@@ -862,13 +879,13 @@ func (s *MemorySessionStore) Clear()
 Stage 5L-B adds these tests to those of its table in [ROADMAP.md](ROADMAP.md); all run under
 `-race`.
 
-| Subject | Test |
-| --- | --- |
-| admission | clients send CONNECT without credentials and a command while the application creates the namespace and `Start` runs: none is accepted and no command runs |
-| boundary | the last development client leaves and the first one arrives, repeatedly, while sockets connect, join, leave and end: no deadlock, no duplicate, no missed change |
-| pause | benchmark of `Server.Snapshot(1000)` with 1000, 10 000 and 100 000 connected sockets of three rooms, reporting its duration and the longest `Join` meanwhile |
-| convergence | the [design load](#design-load), whose sockets exceed `QueueRecords`: the synchronization completes without an overflow |
-| overload | ten times the event rate: the waits grow to 60 s, memory stays within the bounds, and the view is right after the load ends |
-| truncation | more sockets than `MaxSockets`: live updates only for the view, the own socket in it, the full counts in `server_stats` |
-| fixtures | [Comparison with the fixtures](#comparison-with-the-fixtures); commands with wrong arguments, `AllowCommands` with an adapter without `SocketCommander` and every rejected option have tests without a fixture |
-| browser | the pinned UI: the admin is the only client, then an application client connects and both namespaces can be selected; a truncated and a stale view; a second `all_sockets` on one connection; a restart with the default server ID, after which the totals are those of one server; a refused client; page load before and after a restart |
+| Subject | Stage | Test |
+| --- | --- | --- |
+| admission | B3 | clients send CONNECT without credentials and a command while the application creates the namespace and `Start` runs: none is accepted and no command runs |
+| boundary | B1, B4 | the last observer (B1) or development client (B4) leaves and the first one arrives, repeatedly, while sockets connect, join, leave and end: no deadlock, no duplicate, no missed change |
+| pause | B1 | `BenchmarkServerSnapshot`: `Server.Snapshot(1000)` with 1000, 10 000 and 100 000 connected sockets of three rooms, reporting its duration and the longest `Join` meanwhile |
+| convergence | B4 | the [design load](#design-load), whose sockets exceed `QueueRecords`: the synchronization completes without an overflow |
+| overload | B4 | ten times the event rate: the waits grow to 60 s, memory stays within the bounds, and the view is right after the load ends |
+| truncation | B4 | more sockets than `MaxSockets`: live updates only for the view, the own socket in it, the full counts in `server_stats` |
+| fixtures | B3, B4 | [Comparison with the fixtures](#comparison-with-the-fixtures); commands with wrong arguments, `AllowCommands` with an adapter without `SocketCommander` and every rejected option have tests without a fixture |
+| browser | B5 | the pinned UI: the admin is the only client, then an application client connects and both namespaces can be selected; a truncated and a stale view; a second `all_sockets` on one connection; a restart with the default server ID, after which the totals are those of one server; a refused client; page load before and after a restart |
