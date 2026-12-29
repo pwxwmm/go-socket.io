@@ -19,7 +19,10 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 )
 
-var _ http.Handler = (*Server)(nil)
+var (
+	_ http.Handler = (*Server)(nil)
+	_ BatchWriter  = (*session.Session)(nil) // what Accept returns
+)
 
 // protocolVersion is the only value of the EIO query parameter the server serves.
 const protocolVersion = "4"

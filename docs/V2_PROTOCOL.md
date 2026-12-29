@@ -101,8 +101,14 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   read it after the cancellation. The Node server ends the session in that order.
 - Batching: a poll response carries the packets of all writers that wait for it, in the order
   they started to wait. A writer's `Close` returns once the response is written, so one
-  goroutine that writes packets one after another sends one packet per poll. The Node server
-  sends every queued packet.
+  goroutine that writes packets one after another with `NextWriter` sends one packet per poll.
+  `WriteBatch` of `engineio.BatchWriter`, which the server's connections implement, sends all
+  the messages that are ready when the poll arrives in the response to it, in order and with no
+  other packet between them, as the Node server sends its queue. The response is not limited:
+  a client that limits what it reads, as the Go client does with `MaxPayload`, must allow for
+  a whole batch, and one `WriteTimeout` bounds the write of it. A batch that an upgrade
+  overtakes moves to the new transport: each message is sent once, on one of the two. On
+  websocket each message is a data message of its own.
 - Polling payload: packets are
   separated by the record separator `0x1e`; binary packets are base64 behind a `b`
   prefix; every body is `text/plain; charset=UTF-8`, and a POST of `application/octet-stream`

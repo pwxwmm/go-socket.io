@@ -25,7 +25,7 @@ make conformance-deps conformance
   the error of each failed attempt. Every other test runs once.
 - The echo server writes each message from a goroutine of its own and gives it 5 ms to start
   waiting for a poll before the next one. Writers that wait together share a poll response,
-  which the tests with several packets expect; one writer sends one packet per poll.
+  which the tests with several packets expect; `NextWriter` sends one packet per poll.
 - mocha is 11.7.5: the official mocha 9 does not start on Node 26. The versions are exact.
 
 To update, replace `test-suite.js`, this commit and hash, and the number of tests in
