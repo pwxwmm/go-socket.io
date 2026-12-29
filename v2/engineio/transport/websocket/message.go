@@ -51,8 +51,9 @@ type messageConn struct {
 	// drainAndClose.
 	draining atomic.Bool
 	// peerClosed is set when the peer has ended the connection: the reader got a valid close
-	// frame, or found the connection lost. It is set before the reader closes the connection,
-	// so that a writer that fails because of that close finds it set.
+	// frame, or found the connection lost, before this side closed it. It is set before the
+	// reader closes the connection, so that a writer that fails because of that close finds
+	// it set.
 	peerClosed atomic.Bool
 
 	total int64 // Data bytes declared across the current message's fragments.
@@ -213,7 +214,7 @@ func (c *messageConn) control(h ws.Header, body io.Reader) error {
 	if _, err := io.ReadFull(body, payload); err != nil {
 		return err
 	}
-	if h.OpCode == ws.OpClose && validClose(payload) {
+	if h.OpCode == ws.OpClose && validClose(payload) && !c.closed.Load() {
 		c.peerClosed.Store(true)
 	}
 	c.writeMu.Lock()
