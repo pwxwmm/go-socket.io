@@ -125,11 +125,10 @@ by a room filter, the same operation as the bulk forms.
 | an admin client sees its own `room_joined` and `socket_connected` before `config` | its own socket is in `all_sockets`, or follows as `socket_connected` | the snapshot may precede its CONNECT packet |
 | development mode and commands are the defaults | production mode, read-only | detailed data and commands are opt-in |
 | all headers are sent | see [Redaction](#redaction) | credentials |
-| `clientId` is a prefix of the Engine.IO session ID | 12 characters of a hash of it | the ID authorizes polling requests |
+| `clientId` is the first 12 characters of the Engine.IO session ID | 12 characters of a hash of it | an opaque key is all the UI needs |
 | `socket_updated` may precede `socket_connected` for data set in a middleware | not sent; `socket_connected` carries the data | the UI ignores it |
 | changing a member of `socket.data` is observed | `SetData` is; mutating the stored value is not | Go values have no change notification |
-| a command to an unknown namespace creates it | ignored and logged | a client must not create namespaces |
-| `emit` to the admin namespace is delivered | ignored and logged | it would forge `config` or `session` for other admins |
+| a command accepts any namespace name | it selects a registered namespace other than the admin namespace; any other name is ignored and logged | the application declares its namespaces, and the module alone sends the events of its own |
 | `aggregatedEvents` start at instrumentation | they start with the first admin client | nobody reads the earlier ones |
 | the default `serverId` is the hostname | hostname, `#`, process ID | two servers on a host stay distinct |
 
@@ -155,12 +154,10 @@ each other's events without end.
 - Exactly one of `Authenticate` and `DisableAuth` is set; otherwise `Instrument` returns an
   error. `Start` logs `DisableAuth` at WARN: with it, everyone who can reach the server, and
   every web page of an origin that its transports accept, can use the admin namespace.
-- The CONNECT payload is `{username, password}` or `{sessionId}`. A member that is not a
-  string, or a missing one, counts as absent. Nothing in it can end the process or skip the
-  check.
-- `BasicAuth` compares SHA-256 digests of the username in constant time and always runs
-  bcrypt on the password, for an unknown username too, so that timing does not reveal the
-  username. It accepts the `$2a$`, `$2b$` and `$2y$` prefixes and rejects a malformed hash
+- The CONNECT payload is `{username, password}` or `{sessionId}`. A malformed payload is a
+  failed login.
+- `BasicAuth` compares SHA-256 digests of the username in constant time and runs bcrypt on
+  the password for every username, so that all failures take the same time. It accepts the `$2a$`, `$2b$` and `$2y$` prefixes and rejects a malformed hash
   at construction. At most four checks run at once per server; the others wait within
   `ConnectTimeout`, so logins cannot take every CPU.
 - Every failure is the CONNECT_ERROR message `invalid credentials`, the text that makes the
