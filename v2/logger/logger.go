@@ -1,11 +1,10 @@
 // Package logger holds the log level control shared by every package of the
-// library and the fallback logger for packages that cannot reach
-// engineio.Options.Logger.
+// library, the rules for its records, and Log, the logger of an instance
+// without a logger of its own.
 //
 // # Variables
 //
-// Log is the fallback logger of an instance without a logger of its own. It
-// writes to whatever slog.Default() is when a record is logged. Level is the
+// Log writes to whatever slog.Default() is when a record is logged. Level is the
 // library log level described below. To route library records, pass a logger as
 // engineio.Options.Logger or as Logger of the engineio/client Dialer, or call
 // slog.SetDefault; assigning Log bypasses Wrap.
@@ -36,26 +35,36 @@
 // # Handlers
 //
 // A log handler is code of the application. The engineio packages call it on the
-// goroutine that has the record, without a lock, so it can call Close of the
-// server, session or client whose record it handles. A handler that blocks holds
-// that goroutine and what waits for it, never another session:
+// goroutine that has the record, without a lock, so it can call the server,
+// session or client whose record it handles: close it, or write to it. On polling
+// a write waits for the next poll of the client. A handler that blocks holds that
+// goroutine and what waits for it, never another session:
 //
-//   - the caller of Close, or the timer of a ping timeout: the record of a session
-//     close, written after the connection is closed; also Server.Close, for the
-//     sessions that Accept has not returned
+//   - the caller that closes a session, or the timer that does, of a ping timeout
+//     or of a PING that cannot be written: the session close record, written after
+//     the connection is closed. For a session that Accept has not returned the
+//     caller is Server.Close, or an Accept that finds the server closed
 //   - the reader of a session or client, inside NextReader: a session close that the
 //     reader finds first and failures to close a reader or a connection
 //   - the HTTP request: a rejected request, a failed POST or poll response; the
 //     request does not end before the handler returns
 //   - the handshake of a session: the session open record; Accept returns the
-//     session after it, and the ping timeout can end the session meanwhile
+//     session after it, and the session can be closed meanwhile
 //   - the goroutines of an upgrade, and those of the polling client that send its
 //     requests: failures of either
+//   - the caller that closes a client, the timer of a client that gets no PING, and
+//     the goroutine that ends a polling client for its reader: a failure to close the
+//     connection or to send the CLOSE packet
 //   - the caller of Dial: a failed dial
 //
-// The session close record follows the session open record. Only the call that closes
-// a session waits for its close record: another Close, or a NextReader that fails
-// because of that close, can return before it is written.
+// WithAttrs and WithGroup of a handler are called without a lock too, for a new
+// session and, before it leaves its old transport, for an upgraded one.
+//
+// The session close record follows the session open record: when a session is closed
+// while its open record is written, the handshake writes the close record too. A call
+// that closes a session otherwise returns after the close record; another Close, or a
+// NextReader that fails because of that close, can return before it. The record of a
+// failed request of a polling client can follow the return of Dial or NextReader.
 //
 // # Levels
 //
@@ -97,16 +106,27 @@
 // text of an error value, longer than 1024 bytes is cut at a UTF-8 boundary to
 // at most 1024 bytes ending in "...", at the top level and inside groups; a cut
 // error reaches the handler as a string, and an error whose Error method panics
-// reaches it unchanged. Text that a peer supplies is therefore bounded.
+// reaches it unchanged.
 //
-// No record carries packet payloads, headers, cookies or the query of a request.
-// The user information, query and fragment of a URL are left out of err in the
-// records of a client, and the record of a URL that does not parse has no detail.
-// Text that the peer or the application chose can appear in transport, for a request
-// rejected because of its transport or protocol version, the name as the client sent
-// it; in remote_addr; and in err: the status line of a server that refuses a client,
-// names in its TLS certificate, and the error of a RequestChecker or a transport of the
-// application. sid identifies a session to the server for as long as the session is open.
+// # Content
+//
+// The library logs no packet payload, header, cookie or query of a request; only err
+// can quote a part of one, as described below. The user information, query and
+// fragment of a URL are left out of err in the records of a client, and the record of
+// a URL that does not parse has no detail.
+//
+// Text that a peer or the application chose can appear in transport, which holds the
+// name as the client sent it for a request rejected because of its transport or
+// protocol version; in remote_addr; and in err. An error can quote the fragment of a
+// payload or of a header that does not parse, such as a number of the OPEN packet or a
+// header line without a colon; the reason of a websocket close frame; the status line
+// of a server that refuses a client; names in its TLS certificate; and whatever the
+// error of a RequestChecker or of a transport of the application says.
+//
+// sid is a correlation key. While a session is open on polling, whoever knows its sid
+// can read and send for it, and upgrade it, unless a RequestChecker prevents that.
+// Protect logs accordingly. The library puts no other credential of a session in a
+// record.
 package logger
 
 import (

@@ -206,11 +206,15 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   their records went to `logger.Log`, that is to `slog.Default()`, whatever logger the server
   had. The options and the transports of the caller are not changed. `packet.Encoder` logs
   nothing any more: its error joins the failure to close the frame.
-- A log handler of the `engineio` packages runs without a lock, so it can call `Close` of the
+- A log handler of the `engineio` packages runs without a lock, so it can close or write to the
   server, session or client whose record it handles; before, that deadlocked. The
-  `engineio: session close` record is written after the connection is closed, and a concurrent
-  `Close`, or a `NextReader` that fails because of the close, can return before it. A record
-  whose level is off costs no allocation.
+  `engineio: session close` record is written after the connection is closed and
+  `Server.Close` has removed the session, and a concurrent `Close`, or a `NextReader` that
+  fails because of the close, can return before it. A record whose level is off costs no
+  allocation.
+- The loggers of package `logger` cut the string and error values of a record at 1024 bytes,
+  as in v1. The package documentation has the rule and says what text of a peer a record can
+  hold.
 - The records of `client.Dialer` and of its clients leave out the user information, the query
   and the fragment of a URL, and `engineio: parse url failed` has no detail; the errors
   returned to the caller are unchanged.
@@ -299,7 +303,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `reason="bad eio"` and `"bad handshake method"` from the server; `"flush"` for an
   overlapping poll (WARN) and for one whose write deadline has passed (WARN, or DEBUG once the
   connection was closed or an earlier poll reported that deadline) and `"bad method"` from the
-  polling transport, through `logger.Log`. An OPTIONS request without `sid` is answered as a CORS
+  polling transport. An OPTIONS request without `sid` is answered as a CORS
   preflight and opens no session; before, it created a session and called `ConnInitor`.
 - `engineio` runs the Engine.IO v4 heartbeat and upgrade (stage 2.1), as the Node server and
   client do. The server sends `PING` `pingInterval` after the handshake and after each `PONG`
@@ -411,6 +415,11 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- `websocket.Transport.Dial` leaves the fragment of a URL out of the request; before, a server
+  read it as a part of the last query parameter and answered 400.
+- `polling.Transport.Dial` returns a nil `transport.Conn` with its error; before, it was a nil
+  pointer inside the interface, and `client.Dialer` panicked when a transport that embeds it
+  set an invalid host.
 - `client.Dialer` logs `engineio: transport dial failed` also for a transport whose connection
   ends before the `OPEN` packet. When another transport then connected, nothing told it.
 - A message that the transport rejects, such as text that is not valid UTF-8, leaves the

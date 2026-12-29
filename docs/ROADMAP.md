@@ -135,7 +135,7 @@ SN and S5 are the server part of 2.5T.
 
 | Stage | After | Content | Owned files | POC source | Budget |
 | --- | --- | --- | --- | --- | --- |
-| 2D-E | S0E | instance loggers in Engine.IO: server, sessions, transports, packet codec, `client.Dialer` | `engineio/`, `logger/logger.go` (godoc) | none | 313/907 |
+| 2D-E | S0E | instance loggers in Engine.IO: server, sessions, transports, packet codec, `client.Dialer` | `engineio/`, `logger/logger.go` (godoc, the bound of values) | none | 539/1661 |
 | 2D-R | S2, S3, S4, 2D-E | root precedence, `Namespace.Logger`, the logger gate of 2.4 on two servers and two Engine.IO clients, without its OTel wrapper part | `server.go` and `namespace.go` (logger only), new `logger_instance_test.go` | the precedence of `NewServer` | 40/350 |
 | 2.4E | 2D-E | the 11 Engine.IO hooks, `ChainHooks`, `LoggingHooks`, the redactor type, which gets the session and the direction of each packet and can leave a preview empty, `PacketInfo.Preview` and `Bytes` | `engineio/`, new `engineio/observe.go`, new `docs/OBSERVABILITY.md` (Engine.IO part) | `engineio/observe.go`, `observe_test.go`, the `Observer` of `session/observer.go`, the upgrade errors of `session.go` | 550/900 |
 | 2.4S | 2D-R, S5, 2.4E | the 16 Socket.IO hooks, `ChainHooks`, `LoggingHooks`, the Socket.IO redactor, `Options.PreviewExclude`, disconnect-reason constants, removal of the inline boundary records, the hooks and the record of a handshake refused with 503 after `Shutdown` began | `options.go`, new `hooks.go`, the fire points in every root file, `bench_test.go`, `docs/OBSERVABILITY.md` | the hook calls of `session.go`, `socket.go`, `dispatch.go`, `namespace.go` and `Hooks.withDefaults` | 500/1100 |
@@ -144,7 +144,7 @@ SN and S5 are the server part of 2.5T.
 
 | Stage | Command of the DoD | Accepted when |
 | --- | --- | --- |
-| 2D-E | `go test -race -run '^TestInstanceLogger' ./engineio/...` | a rejected handshake, a malformed poll and frame, a failed upgrade and a failed dial reach only the logger of their instance; caller options and transports are unchanged; nil follows a later `slog.SetDefault` |
+| 2D-E | `go test -race -run '^TestInstanceLogger' ./engineio/...` | a rejected handshake, a malformed poll and frame, a failed upgrade and a failed dial reach only the logger of their instance; caller options and transports are unchanged; nil follows a later `slog.SetDefault`; a record of a client has no credential of a URL, and no value is longer than 1024 bytes; a handler can close and write to its session |
 | 2D-R | `go test -race -run '^TestInstanceLogger' .` | the logger gate of 2.4 passes, except its OTel wrapper sentence (2.4O-B) and the Go client cases (2.3C) |
 | 2.4E | `go test -race -run '^(TestHandshakeEndsExactlyOnce\|TestSessionGaugeAcrossUpgrade\|TestChainHooksOrder\|TestNilHooks\|TestPreviewDisabledNoAlloc\|TestRedactorOrder)$' ./engineio/...` | every Engine.IO row of the lifecycle table has one start and one terminal call on success and on each failure; `PacketRead` and `PacketWrite` fire for every packet on both transports, batches included, with `Bytes` as 2.4 defines it for text and binary; a payload for which the redactor returns nothing has an empty `Preview` and its true `Bytes`; with previews on, the redactor is called for every packet with its session ID and direction, in the order of the packets of that session and direction, on both transports; `CLAUDE.md` has the ownership row of `docs/OBSERVABILITY.md` and `v2/README.md` its link |
 | 2.4S | `go test -race -run '^(TestHooksCoverEveryHookPoint\|TestObservabilityDocLists\|TestMessageQueuedCountsOnce\|TestAdapterSpanLifecycle\|TestEmitWithAckEndsOnDisconnect\|TestEmitWithAckTimeout\|TestSessionContextPropagates\|TestChainHooksOrder\|TestNilHooks\|TestNoBadKeyAttrs\|TestRefusedHandshakeHooks\|TestPreviewExclude)$' .` and `go test -run '^$' -bench '^BenchmarkEventDispatch$' -benchmem -count 10 .` | the root part of the 2.4 DoD holds; the benchmark has the sub-benchmarks `logging-hooks-at-error` and `recording-hooks` beside `no-hooks`, whose `benchstat` against the S5 baseline shows 0 added allocs/op and at most 2% more time; `TestNoBadKeyAttrs` covers the Engine.IO records too; with previews on, the packets of a namespace in `Options.PreviewExclude` have an empty `Preview` in both directions, the attachments of its binary events included, while the packets of another namespace of the same session keep theirs; `TestHooksCoverEveryHookPoint` shows no `Disconnect` call for a socket whose `OnDisconnect` ran without a queued CONNECT ack; a recording hook and a log handler that call `Rooms` and `Emit` of the socket they report return, since none runs under a lock (2.3 *No application code under a lock*) |
@@ -1797,6 +1797,10 @@ logger through sessions, namespaces, codecs, transports and pre-session dial
 failures. Stateless codecs may return errors for their owner to log once.
 `Namespace.Logger()` supplies adapter/contrib diagnostics. Copy inherited options;
 do not mutate caller options, shared transports or the application's default logger.
+A record holds the `sid`, as a correlation key, although it lets its holder act for an
+open polling session; it holds no other credential, and its string and error values are
+cut at 1024 bytes. The godoc of package `logger` owns these rules and the list of the
+goroutines on which a handler runs.
 
 Every instance logger passes through `logger.Wrap`, preserving handler, attributes
 and groups. `SOCKETIO_LOG_LEVEL` is read once at init; a valid value or runtime

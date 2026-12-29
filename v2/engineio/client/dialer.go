@@ -45,8 +45,8 @@ type Dialer struct {
 	// polling connections included. Dial reads it once, so a later change applies to later
 	// calls. nil means logger.Log, which writes to the slog.Default() of the time of the
 	// record. It chooses the sink only: package logger owns the level, and says on which
-	// goroutines a handler runs. The Transports are not changed. A record leaves out
-	// the user information and the query of a URL.
+	// goroutines a handler runs, what a record can hold, and which connections keep
+	// logger.Log. The Transports are not changed.
 	Logger *slog.Logger
 }
 
