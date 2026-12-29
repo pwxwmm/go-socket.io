@@ -167,11 +167,12 @@ func newDisabledSession(tb testing.TB) *Session {
 	return s
 }
 
-// TestInstanceLoggerDisabledNoAlloc: a close record and the record of a failure cost no
-// allocation while their level is off.
+// TestInstanceLoggerDisabledNoAlloc: the open and the close record and that of a failure cost
+// no allocation while their level is off.
 func TestInstanceLoggerDisabledNoAlloc(t *testing.T) {
 	s := newDisabledSession(t)
 	s.observe(reasonTransportError, errWriteFailed)
+	require.Zero(t, testing.AllocsPerRun(100, func() { logOpen(s.logger(), s.conn) }))
 	require.Zero(t, testing.AllocsPerRun(100, s.logClose))
 	require.Zero(t, testing.AllocsPerRun(100, func() { s.logger().Debug("engineio: close reader failed", "err", errWriteFailed) }))
 	require.NoError(t, s.Close())

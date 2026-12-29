@@ -117,8 +117,9 @@ type urlReader struct{ io.Reader }
 func (urlReader) Close() error { return errURL }
 
 // TestInstanceLoggerTransportError: every record of a dial and its client that has an error of
-// the connection, returned by its Close or by the Close of a reader, leaves the URL's secrets
-// out. 0 is OPEN, 1 CLOSE, 2 PING, 6 NOOP.
+// the connection, returned by its Close or by the Close of a reader, goes to the logger of the
+// dialer, not to slog.Default, and leaves the URL's secrets out. 0 is OPEN, 1 CLOSE, 2 PING,
+// 6 NOOP. Not parallel: it sets slog.Default.
 func TestInstanceLoggerTransportError(t *testing.T) {
 	const reader, conn = "engineio: close reader failed", "engineio: close connection failed"
 	for _, tc := range []struct {
@@ -132,7 +133,8 @@ func TestInstanceLoggerTransportError(t *testing.T) {
 		{"NOOP, ping timeout", []transport.Transport{urlTransport{"06"}}, 2, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := logtest.NewRecorder()
+			rec, global := logtest.NewRecorder(), logtest.NewRecorder()
+			logtest.SetDefault(t, global)
 			c, err := (&Dialer{Logger: slog.New(rec), Transports: tc.transports}).Dial("http://host/", nil)
 			if err == nil {
 				_, _, err = c.NextReader()
@@ -143,6 +145,9 @@ func TestInstanceLoggerTransportError(t *testing.T) {
 			require.Len(t, rec.Find(conn), tc.ends)
 			for _, m := range append(rec.Find(reader), rec.Find(conn)...) {
 				require.Equal(t, `Post "http://host/": unexpected EOF`, m["err"])
+			}
+			for _, m := range global.Find("") { // another test can have left a client
+				require.NotContains(t, m["err"], "http://host/")
 			}
 			noSecret(t, rec, "s3ssion", "passw0rd", "t0ken")
 		})

@@ -504,9 +504,7 @@ func (s *Session) InitSession() error {
 	conn, log := s.conn, s.logger()
 	s.upgradeLocker.Unlock()
 
-	if log.Enabled(context.Background(), slog.LevelDebug) {
-		log.Debug("engineio: session open", "remote_addr", fmt.Sprint(conn.RemoteAddr()))
-	}
+	logOpen(log, conn)
 
 	// A close that came before the open record was written has left its record to this call,
 	// so that the two are in order.
@@ -518,6 +516,13 @@ func (s *Session) InitSession() error {
 		s.logClose()
 	}
 	return nil
+}
+
+// logOpen writes the open record of a session on conn.
+func logOpen(log *slog.Logger, conn transport.Conn) {
+	if log.Enabled(context.Background(), slog.LevelDebug) {
+		log.Debug("engineio: session open", "remote_addr", fmt.Sprint(conn.RemoteAddr()))
+	}
 }
 
 // writeOpen writes the OPEN packet.

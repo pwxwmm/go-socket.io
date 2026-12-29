@@ -14,10 +14,12 @@ import (
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/internal/logtest"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
+	"github.com/sshaplygin/go-socket.io/v2/logger"
 )
 
 // closingHandler closes the client of conns in the record msg, as application code can.
@@ -111,4 +113,27 @@ func TestInstanceLoggerOpenLost(t *testing.T) {
 	require.Equal(t, "websocket", got[0]["transport"])
 	require.Equal(t, slog.LevelWarn.String(), got[0]["level"])
 	require.NotEmpty(t, got[0]["err"])
+}
+
+// TestInstanceLoggerLaterDefault: a client that was dialed without a logger writes to the
+// slog.Default of the time of the record. Not parallel.
+func TestInstanceLoggerLaterDefault(t *testing.T) {
+	first, later := logtest.NewRecorder(), logtest.NewRecorder()
+	logtest.SetDefault(t, first)
+	c, err := (&Dialer{Transports: []transport.Transport{urlTransport{"01"}}}).Dial("http://host/", nil)
+	require.NoError(t, err)
+	slog.SetDefault(slog.New(later))
+	_, _, err = c.NextReader()
+	require.ErrorIs(t, err, io.EOF)
+	const msg = "engineio: close connection failed"
+	require.Len(t, later.Find(msg), 1)
+	require.Empty(t, first.Find(msg))
+}
+
+// TestInstanceLoggerDisabledNoAlloc: the records of a failed dial and of a client cost no
+// allocation while their level is off.
+func TestInstanceLoggerDisabledNoAlloc(t *testing.T) {
+	log := internal.ClientLogger(logger.Wrap(slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))))
+	require.Zero(t, testing.AllocsPerRun(100, func() { dialFailed(log, 1, "polling", errBroken) }))
+	require.Zero(t, testing.AllocsPerRun(100, func() { log.Debug("engineio: close reader failed", "err", errBroken) }))
 }

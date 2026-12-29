@@ -138,7 +138,17 @@ func TestInstanceLogger(t *testing.T) {
 				resp, err = http.DefaultClient.Do(req)
 				require.NoError(t, err)
 				require.NoError(t, resp.Body.Close())
-				got(t, name, "engineio: request rejected", reason("bad method"))
+				badMethod := func(sid string) func(map[string]string) bool {
+					return func(m map[string]string) bool { return m["sid"] == sid && m["reason"] == "bad method" }
+				}
+				got(t, name, "engineio: request rejected", badMethod(conn.ID()))
+
+				old := f.openPolling(t) // the same request as an upgrade of this session
+				req.URL.RawQuery = "EIO=4&transport=renamed&sid=" + old.ID()
+				resp, err = http.DefaultClient.Do(req)
+				require.NoError(t, err)
+				require.NoError(t, resp.Body.Close())
+				got(t, name, "engineio: request rejected", badMethod(old.ID()))
 			})
 			t.Run("malformed frame", func(t *testing.T) {
 				ws := dialRaw(t, websocket.Default, f.url)

@@ -4,6 +4,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -17,12 +18,18 @@ func disableLog(tb testing.TB) {
 	tb.Cleanup(func() { slog.SetDefault(prev) })
 }
 
-// TestInstanceLoggerDisabledNoAlloc: the record of a rejected poll costs no allocation while its
-// level is off. Not parallel: it sets slog.Default.
+// TestInstanceLoggerDisabledNoAlloc: the record of a rejected poll and those of a client's
+// failures cost no allocation while their level is off. Not parallel: it sets slog.Default.
 func TestInstanceLoggerDisabledNoAlloc(t *testing.T) {
 	disableLog(t)
 	c, r := handshakeConn(), pollRequest(http.MethodGet)
 	require.Zero(t, testing.AllocsPerRun(100, func() { c.rejected(r, "flush", slog.LevelWarn, errPollOverlap) }))
+
+	conn, err := Default.Dial(&url.URL{Scheme: "http", Host: "host"}, nil)
+	require.NoError(t, err)
+	cl := conn.(*clientConn)
+	failed := closing{errPollOverlap, discarded{errPollOverlap, errPollOverlap}}
+	require.Zero(t, testing.AllocsPerRun(100, func() { cl.logClosing(failed) }))
 }
 
 // BenchmarkLogDisabled measures the record of a rejected poll with its level off.

@@ -40,18 +40,17 @@ func readAll(conn engineio.Conn) error {
 }
 
 // TestDialFailureRecords dials through two failing polling transports and an invalid URL
-// with slog.Default recording. The failure Dial does not return is one WARN; the errors
+// with a recording logger. The failure Dial does not return is one WARN; the errors
 // it returns and the polling client's request failures, which reach its reader, are
-// DEBUG; every message follows the 1.L pattern. Not parallel: it sets slog.Default.
+// DEBUG; every message follows the 1.L pattern.
 func TestDialFailureRecords(t *testing.T) {
 	rec := logtest.NewRecorder()
-	logtest.SetDefault(t, rec)
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "down", http.StatusInternalServerError)
 	}))
 	defer ts.Close()
-	d := Dialer{Transports: []transport.Transport{polling.Default, polling.Default}}
+	d := Dialer{Logger: slog.New(rec), Transports: []transport.Transport{polling.Default, polling.Default}}
 	_, err := d.Dial(ts.URL, nil)
 	require.Error(t, err)
 	_, err = d.Dial("http://[::1", nil)
@@ -75,22 +74,20 @@ func TestDialFailureRecords(t *testing.T) {
 
 // TestClientPeerCloseRecords closes the accepted session of a Dialer client
 // that does not close itself, or has a websocket peer send a close frame after OPEN,
-// and reads the client until NextReader fails, with slog.Default recording: the
+// and reads the client until NextReader fails, with a recording logger: the
 // failure reaches the reader, so the 1.L Levels rule allows no record above DEBUG.
-// Not parallel.
 //
 // Covers the 1.L Levels rule on the engine.io client (P, W); no 1L-T case.
 func TestClientPeerCloseRecords(t *testing.T) {
 	for _, tr := range []transport.Transport{polling.Default, websocket.Default} {
 		t.Run(tr.Name(), func(t *testing.T) {
 			rec := logtest.NewRecorder()
-			logtest.SetDefault(t, rec)
-			srv := engineio.NewServer(&engineio.Options{PingInterval: 50 * time.Millisecond, Transports: []transport.Transport{tr}})
+			srv := engineio.NewServer(&engineio.Options{Logger: slog.New(rec), PingInterval: 50 * time.Millisecond, Transports: []transport.Transport{tr}})
 			defer func() { _ = srv.Close() }()
 			ts := httptest.NewServer(srv)
 			defer ts.Close()
 
-			cl, err := (&Dialer{Transports: []transport.Transport{tr}}).Dial(ts.URL, nil)
+			cl, err := (&Dialer{Logger: slog.New(rec), Transports: []transport.Transport{tr}}).Dial(ts.URL, nil)
 			require.NoError(t, err)
 			defer func() { _ = cl.Close() }()
 			conn, err := srv.Accept()
@@ -104,7 +101,6 @@ func TestClientPeerCloseRecords(t *testing.T) {
 	}
 	t.Run("websocket close frame", func(t *testing.T) {
 		rec := logtest.NewRecorder()
-		logtest.SetDefault(t, rec)
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			c, _, _, err := ws.UpgradeHTTP(r, w)
 			if err != nil {
@@ -118,7 +114,7 @@ func TestClientPeerCloseRecords(t *testing.T) {
 		}))
 		defer ts.Close()
 
-		cl, err := (&Dialer{Transports: []transport.Transport{websocket.Default}}).Dial(ts.URL, nil)
+		cl, err := (&Dialer{Logger: slog.New(rec), Transports: []transport.Transport{websocket.Default}}).Dial(ts.URL, nil)
 		require.NoError(t, err)
 		defer func() { _ = cl.Close() }()
 		require.Error(t, readAll(cl))
