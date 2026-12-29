@@ -15,13 +15,17 @@ import (
 // Normalize. Logger, Hooks and Adapter keep their zero value (nil) as "not set": a
 // nil Logger is resolved by the instance logger policy of roadmap 2.4, nil Hooks
 // means no observer and a nil Adapter selects the in-memory adapter once 2.2 lands.
+//
+// OutboundQueueGroups bounds what a session has queued and not yet written. Over polling
+// everything emitted within one poll round trip has to fit, or the session is closed; the
+// memory bound is OutboundQueueBytes.
 type Options struct {
 	Logger                *slog.Logger
 	Engine                engineio.Options
 	Hooks                 *Hooks
 	Adapter               AdapterFactory
 	AckTimeout            time.Duration // default 30 s; an earlier caller deadline wins.
-	OutboundQueueGroups   int           // default 64 complete message groups, across all namespaces of a session.
+	OutboundQueueGroups   int           // default 1024 complete message groups, across all namespaces of a session.
 	OutboundQueueBytes    int           // default 8 MiB including attachments, across a session.
 	HandlerQueueEvents    int           // default 64 events per namespace socket.
 	HandlerQueueBytes     int           // default 8 MiB per namespace socket including attachments.
@@ -47,7 +51,7 @@ func (o Options) Normalize() (Options, error) {
 		value    *int
 		fallback int
 	}{
-		{"OutboundQueueGroups", &o.OutboundQueueGroups, 64},
+		{"OutboundQueueGroups", &o.OutboundQueueGroups, 1024},
 		{"OutboundQueueBytes", &o.OutboundQueueBytes, 8 << 20},
 		{"HandlerQueueEvents", &o.HandlerQueueEvents, 64},
 		{"HandlerQueueBytes", &o.HandlerQueueBytes, 8 << 20},
