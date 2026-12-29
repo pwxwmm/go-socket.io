@@ -49,8 +49,10 @@ type BatchWriter interface {
 	//
 	// It returns the number of messages written. When that is less than the number of
 	// messages taken, the error is the one that the writer of the first message not written
-	// would have returned, and WriteBatch sends none of the messages from that one on. An
+	// would have returned, and WriteBatch sends none of the messages from that one on; when the
+	// write of the response itself failed, the client can still have received a part of it. An
 	// upgrade to another transport is no error: the messages that were not written before it
-	// are sent on the new transport.
+	// are sent on the new transport, one after another, where a message of another goroutine
+	// can come between them, as between two NextWriter calls.
 	WriteBatch(take func() []payload.Packet) (n int, err error)
 }

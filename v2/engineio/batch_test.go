@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -184,6 +185,7 @@ func TestUpgradeUnderBatchesRandom(t *testing.T) {
 
 // BenchmarkPollingMessages sends 100 messages of 32 bytes to a polling client over HTTP: from
 // one goroutine that writes them with NextWriter, one after another, and with one WriteBatch.
+// With SOCKETIO_BENCH_METRICS=1 it also reports the messages of one poll.
 func BenchmarkPollingMessages(b *testing.B) {
 	const count = 100
 	message := payload.Packet{Frame: frame.String, Type: packet.MESSAGE, Data: []byte(strings.Repeat("m", 32))}
@@ -237,15 +239,20 @@ func BenchmarkPollingMessages(b *testing.B) {
 			}
 			defer func() { _ = conn.Close() }()
 			b.ReportAllocs()
+			polls, sent := 0, 0
 			for b.Loop() {
 				written := make(chan error, 1)
 				go func() { written <- bc.write(conn) }()
-				for got := 0; got < count; {
+				for got := 0; got < count; polls++ {
 					got += strings.Count(poll("&sid="+conn.ID()), "4"+string(message.Data))
 				}
 				if err := <-written; err != nil {
 					b.Fatal(err)
 				}
+				sent += count
+			}
+			if os.Getenv("SOCKETIO_BENCH_METRICS") == "1" {
+				b.ReportMetric(float64(sent)/float64(polls), "msgs/poll")
 			}
 		})
 	}

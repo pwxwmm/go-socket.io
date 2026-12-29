@@ -164,11 +164,12 @@ func (p *Payload) wait(item *queued, paused <-chan struct{}) (stopped bool, err 
 //
 // WriteBatch returns the number n of packets written. When n is less than the number that
 // take returned, err is not nil: it is the error that the writer of the packet n would have
-// returned, and neither that packet nor a later one was or will be written by this call. If
-// take was not called, n is 0 and err is the error of NextWriter. A packet that is invalid
-// or larger than the write limit alone does not close the payload: the packets before it are
-// written, and the caller can go on with those after it. After Pause, n and an error that is
-// Temporary tell the caller which packets another connection has to carry.
+// returned, and this call writes neither that packet nor a later one; the peer can still
+// have received a part of a body whose write failed. If take was not called, n is 0 and err
+// is the error of NextWriter. A packet that is invalid or larger than the write limit alone
+// does not close the payload: the packets before it are written, and the caller can go on
+// with those after it. After Pause, n and an error that is Temporary tell the caller which
+// packets another connection has to carry.
 func (p *Payload) WriteBatch(take func() []Packet) (n int, err error) {
 	f, err := p.getFlush()
 	if err != nil {

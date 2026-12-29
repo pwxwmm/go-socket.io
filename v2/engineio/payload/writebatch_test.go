@@ -119,6 +119,42 @@ func TestWriteBatchLimit(t *testing.T) {
 	})
 }
 
+// TestWriteBatchContiguous: the writers and the other batch that wait for the same FlushOut
+// never come between the packets of a batch, also when the write limit splits it.
+func TestWriteBatchContiguous(t *testing.T) {
+	for _, limit := range []int{0, 7, 16} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := New(0, limit)
+				var single []<-chan error
+				var batches []<-chan batchResult
+				for i := range 12 {
+					if i%6 == 3 {
+						batches = append(batches, batchAsync(p, func() []Packet { return messages("a", "b", "c", "d", "e") }))
+					}
+					single = append(single, writeAsync(p, frame.String, "z"))
+				}
+				synctest.Wait() // they all wait for a FlushOut
+				var got []string
+				for len(got) < 22 {
+					var body bytes.Buffer
+					require.NoError(t, p.FlushOut(&body))
+					got = append(got, strings.Split(body.String(), string(separator))...)
+					synctest.Wait()
+				}
+				for _, res := range batches {
+					require.Equal(t, batchResult{5, nil}, <-res)
+				}
+				for _, err := range single {
+					require.NoError(t, <-err)
+				}
+				require.Len(t, got, 22)
+				require.Equal(t, 2, strings.Count(strings.Join(got, ""), "4a4b4c4d4e"), "%v", got)
+			})
+		})
+	}
+}
+
 // TestWriteBatchPaused: a pause ends a batch that waits, before or after a part of it was
 // written, with a Temporary error and the number of packets written. The others are not sent
 // after Resume: they are the caller's again.
