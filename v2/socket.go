@@ -109,9 +109,9 @@ func (s *Socket) open() error {
 // end ends the socket once, for reason. It is the only function that ends a socket: it
 // removes the socket from the adapter, cancels its context, frees its namespace on the
 // session and, with farewell, queues a DISCONNECT behind the packets the socket has sent.
-// When end returns, all that has happened, also when another goroutine did it. The caller
-// holds no lock.
-func (s *Socket) end(reason string, farewell bool) {
+// When end returns, all that has happened, also when another goroutine did it. It reports
+// whether this call ended the socket. The caller holds no lock.
+func (s *Socket) end(reason string, farewell bool) bool {
 	var disconnect *group
 	if farewell {
 		if g, err := encodeControl(parser.Disconnect, s.nsp.name, nil); err == nil { // the ack had the same name
@@ -121,12 +121,13 @@ func (s *Socket) end(reason string, farewell bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ended {
-		return
+		return false
 	}
 	s.ended, s.reason = true, reason
 	s.nsp.adapter.DelAll(s.id)
 	s.cancel()
 	s.ses.release(s, disconnect) // last: session.endSockets takes its absence for the end
+	return true
 }
 
 // receive takes an EVENT or ACK for the connected socket. It runs on the reader.

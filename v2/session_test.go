@@ -202,7 +202,9 @@ func TestDisconnect(t *testing.T) {
 	})
 
 	// The client ends the namespace and connects again while Disconnect is held in the
-	// adapter: the DISCONNECT still precedes the ack of the next socket.
+	// adapter. A Node client ignores the ack of that CONNECT when it reads the DISCONNECT of
+	// the server first, so its DISCONNECT counts as one for a free namespace: the session
+	// closes, and no socket is left without a client.
 	t.Run("paused", func(t *testing.T) {
 		overTransports(t, func(t *testing.T, tr transport.Transport) {
 			held, release := make(chan struct{}), make(chan struct{})
@@ -211,9 +213,10 @@ func TestDisconnect(t *testing.T) {
 				once.Do(func() { close(held); <-release })
 			}}
 			f := start(t, Options{Adapter: a.factory})
-			f.namespace("/")
+			n := f.namespace("/")
+			f.namespace("/b")
 			p := f.dial(tr)
-			s := f.connect(p, "/")
+			s, b := f.connect(p, "/"), f.connect(p, "/b")
 			done := make(chan struct{})
 			go func() { defer close(done); _ = s.Disconnect() }()
 			receive(t, held)
@@ -222,10 +225,23 @@ func TestDisconnect(t *testing.T) {
 			f.waitStack("(*session).read", "(*Socket).end") // the reader has the DISCONNECT
 			require.Same(t, s, f.socket(s.ses, "/"), "the namespace is released before its farewell is queued")
 			close(release)
-			require.Equal(t, "1", p.next())
-			require.NotEqual(t, s.ID(), ackedID(t, "0", p.next()))
+			got := p.next()
+			if got == "1" { // written before the reader closed the session
+				got = p.next()
+			}
+			require.Equal(t, "closed", got, "the CONNECT is not answered")
 			receive(t, done)
 			receive(t, sent)
+			f.endedFor(b, "parse error")
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			require.Equal(t, "server namespace disconnect", s.reason, "the first cause")
+			adapter := n.adapter.(*watchedAdapter)
+			adapter.mu.Lock()
+			defer adapter.mu.Unlock()
+			require.Empty(t, adapter.sids, "a server socket without a client")
+			require.Eventually(t, func() bool { return len(f.log.all()) == 1 }, waitFor, time.Millisecond)
+			require.Equal(t, "WARN socketio: unhandled error nsp=/ err="+errNotConnected.Error(), f.log.all()[0])
 		})
 	})
 

@@ -936,7 +936,8 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
       polling, where they arrive in one request, it closes the session.
     - *DISCONNECT for a free namespace.* It closes the session, as in Node. It can cross the
       server's own DISCONNECT while a CONNECT of the same client follows it; that client
-      ignores the ack of the CONNECT, and the server would keep a socket without a client.
+      ignores the ack of the CONNECT, and the server would keep a socket without a client. A
+      socket that the server has begun to end and has not released yet counts as free here.
       An EVENT or ACK can cross the server's DISCONNECT in the same way and is only dropped,
       where Node closes the session.
     - *CONNECT_ERROR from a client.* Only a server sends it: it closes the session with

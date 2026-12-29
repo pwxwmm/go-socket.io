@@ -303,7 +303,11 @@ func (ses *session) handle(p parser.Packet) error {
 	case s == nil: // it may have crossed the DISCONNECT of the server
 		ses.dropped(p)
 	case p.Type == parser.Disconnect:
-		s.end(reasonClientDisconnect, false)
+		// The client answers an end that the server has begun as it answers a finished one:
+		// it ignores the ack of a CONNECT that follows, so no socket may open for it.
+		if !s.end(reasonClientDisconnect, false) {
+			return errNotConnected
+		}
 	default:
 		s.receive(p)
 	}
