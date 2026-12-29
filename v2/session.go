@@ -11,6 +11,8 @@ import (
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
@@ -316,24 +318,52 @@ func (ses *session) checkOverflow(err error, info SocketInfo) error {
 // write is the only writer of messages on the connection.
 func (ses *session) write() {
 	defer ses.srv.running.Done()
-	for {
-		g, ok := ses.out.next()
-		if !ok {
-			return
-		}
-		err := ses.writeFrame(frame.String, g.text)
-		for _, b := range g.attachments {
-			if err != nil {
-				break
-			}
-			err = ses.writeFrame(frame.Binary, b)
-		}
-		ses.out.done(g)
-		if err != nil {
+	for ses.out.wait() {
+		if err := ses.writeQueued(); err != nil {
 			ses.close(reasonForcedClose) // the transport recorded its own reason first
 			return
 		}
 	}
+}
+
+// writeQueued writes queued groups and returns their budget. On polling it writes, as Node
+// does, every group that is queued when the client polls, in the response to that poll. On
+// websocket it writes one group, so that the budget of each returns as soon as it is sent.
+func (ses *session) writeQueued() error {
+	var groups []group
+	err := errors.ErrUnsupported
+	if b, ok := ses.conn.(engineio.BatchWriter); ok {
+		_, err = b.WriteBatch(func() []payload.Packet {
+			groups = ses.out.take(true)
+			return packets(groups)
+		})
+	}
+	if err == errors.ErrUnsupported { // the value itself: a failed write may wrap it
+		groups, err = ses.out.take(false), nil
+		for _, p := range packets(groups) {
+			if err = ses.writeFrame(p.Frame, p.Data); err != nil {
+				break
+			}
+		}
+	}
+	ses.out.done(groups)
+	return err
+}
+
+// packets returns the messages of groups: each envelope is followed by its attachments.
+func packets(groups []group) []payload.Packet {
+	n := len(groups)
+	for _, g := range groups {
+		n += len(g.attachments)
+	}
+	ps := make([]payload.Packet, 0, n)
+	for _, g := range groups {
+		ps = append(ps, payload.Packet{Frame: frame.String, Type: packet.MESSAGE, Data: g.text})
+		for _, b := range g.attachments {
+			ps = append(ps, payload.Packet{Frame: frame.Binary, Type: packet.MESSAGE, Data: b})
+		}
+	}
+	return ps
 }
 
 func (ses *session) writeFrame(ft frame.Type, b []byte) error {

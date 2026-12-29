@@ -40,8 +40,8 @@ func limitError(err error) error {
 	return err
 }
 
-// outbound is the bounded queue of message groups of one session. The group being
-// written counts towards the budgets until it is done.
+// outbound is the bounded queue of message groups of one session. The groups being
+// written count towards the budgets until they are done. One goroutine calls wait and take.
 type outbound struct {
 	maxGroups, maxBytes int
 
@@ -86,35 +86,45 @@ func (q *outbound) push(g group) error {
 	return nil
 }
 
-// next waits for a group; false once the queue is closed.
-func (q *outbound) next() (group, bool) {
+// wait waits until a group is queued; false once the queue is closed.
+func (q *outbound) wait() bool {
 	for {
 		q.mu.Lock()
-		if q.closed {
-			q.mu.Unlock()
-			return group{}, false
-		}
-		if len(q.groups) > 0 {
-			g := q.groups[0]
-			q.groups[0] = group{}
-			q.groups = q.groups[1:]
-			q.mu.Unlock()
-			return g, true
-		}
+		closed, queued := q.closed, len(q.groups)
 		q.mu.Unlock()
+		if closed || queued > 0 {
+			return !closed
+		}
 		<-q.wake
 	}
 }
 
-// done returns the budget of a written group.
-func (q *outbound) done(g group) {
+// take returns the first queued group, or every one with all; none when the queue has been
+// closed since wait.
+func (q *outbound) take(all bool) []group {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.closed {
+	n := len(q.groups)
+	if !all {
+		n = min(n, 1)
+	}
+	groups := q.groups[:n:n]
+	q.groups = q.groups[n:]
+	return groups
+}
+
+// done returns the budget of written groups.
+func (q *outbound) done(groups []group) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed || len(groups) == 0 {
 		return
 	}
-	q.count--
-	q.bytes -= g.size
+	q.count -= len(groups)
+	for i := range groups {
+		q.bytes -= groups[i].size
+		groups[i] = group{} // the queue may still hold the array
+	}
 	if q.count == 0 {
 		close(q.idle)
 	}

@@ -109,6 +109,10 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   a whole batch, and one `WriteTimeout` bounds the write of it. A batch that an upgrade
   overtakes moves to the new transport: each message is sent once, on one of the two. On
   websocket each message is a data message of its own.
+  The Socket.IO server writes every message queued for a session this way. A message counts
+  towards `OutboundQueueGroups` and `OutboundQueueBytes` until its response is written, so a
+  burst above these limits that is faster than the next poll closes the session; the Node
+  server has no such limit.
 - Polling payload: packets are
   separated by the record separator `0x1e`; binary packets are base64 behind a `b`
   prefix; every body is `text/plain; charset=UTF-8`, and a POST of `application/octet-stream`
