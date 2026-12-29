@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -271,13 +272,18 @@ func (ses *session) read() {
 }
 
 // next returns the next message, cut one byte above Options.MaxEventBytes, which is enough
-// for the parser to reject it.
+// for the parser to reject it. No message reaches the largest int64, so that limit needs no
+// byte above it.
 func (ses *session) next() (frame.Type, []byte, error) {
 	ft, r, err := ses.conn.NextReader()
 	if err != nil {
 		return 0, nil, err
 	}
-	data, err := io.ReadAll(io.LimitReader(r, int64(ses.srv.opts.MaxEventBytes)+1))
+	limit := int64(ses.srv.opts.MaxEventBytes)
+	if limit < math.MaxInt64 {
+		limit++
+	}
+	data, err := io.ReadAll(io.LimitReader(r, limit))
 	return ft, data, errors.Join(err, r.Close())
 }
 

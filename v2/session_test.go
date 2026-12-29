@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -693,6 +694,21 @@ func TestInboundLimits(t *testing.T) {
 			require.Eventually(t, func() bool { return len(f.log.all()) == 3 }, waitFor, time.Millisecond)
 			time.Sleep(opts.AttachmentTimeout + 200*time.Millisecond) // a timer that still runs has fired
 			require.True(t, s.Connected())
+		})
+	})
+
+	t.Run("largest MaxEventBytes", func(t *testing.T) {
+		overTransports(t, func(t *testing.T, tr transport.Transport) {
+			f := start(t, Options{MaxEventBytes: math.MaxInt, MaxAttachments: math.MaxInt, AttachmentTimeout: math.MaxInt64,
+				OutboundQueueGroups: math.MaxInt, OutboundQueueBytes: math.MaxInt, Engine: engineio.Options{MaxPayload: math.MaxInt}})
+			f.namespace("/")
+			p := f.dial(tr)
+			s := f.connect(p, "/")
+			p.send(`51-["a",{"_placeholder":true,"num":0}]`, "attachment")
+			require.NoError(t, s.SendPacket(bg, event(`["b",{"_placeholder":true,"num":0}]`, []byte("one"))))
+			require.Equal(t, `51-["b",{"_placeholder":true,"num":0}]+one`, p.next())
+			require.Eventually(t, func() bool { return len(f.log.all()) == 1 }, waitFor, time.Millisecond)
+			require.Equal(t, []string{"DEBUG socketio: packet dropped nsp=/ type=EVENT"}, f.log.all())
 		})
 	})
 
