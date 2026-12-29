@@ -56,9 +56,10 @@ const (
 	HandshakeResultClosed       = "closed"
 )
 
-// Hooks are the Engine.IO observer callbacks. This declaration fixes the
-// 11 fields and their signatures are the contract; no hook is fired yet (roadmap 2.4E
-// owns the fire points).
+// Hooks are the Engine.IO observer callbacks. The 11 fields and their signatures are
+// the contract. The server fires HandshakeStart, HandshakeEnd, RequestRejected,
+// SessionOpen, SessionClose, UpgradeStart and UpgradeEnd; the packet and heartbeat
+// hooks are not fired yet (roadmap 2.4E).
 // Nil fields mean no observer and callers must test the pointer and the field.
 // Metadata is borrowed for the duration of a call; an observer that retains it
 // must copy it. Start contexts flow left to right and terminal hooks unwind right
@@ -80,8 +81,8 @@ type Hooks struct {
 
 // ChainHooks combines observers: start hooks thread the context left to right,
 // terminal hooks run right to left, and nil hooks and nil fields are skipped. The
-// skeleton returns nil, which is "no observer": nothing fires a hook until 2.4E, and
-// the combining behaviour is specified and tested by roadmap 2.4 (TestChainHooksOrder).
+// skeleton returns nil, which is "no observer": the
+// combining behaviour is specified and tested by roadmap 2.4 (TestChainHooksOrder).
 func ChainHooks(hs ...*Hooks) *Hooks { return nil }
 
 // LoggingHooks returns the hooks that write the log records of roadmap 2.4 to l. The

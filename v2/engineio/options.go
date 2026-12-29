@@ -74,8 +74,9 @@ type Options struct {
 	// runtime; socketio.Options.OutboundQueueGroups replaces it. Temporary v1 placement.
 	WriteBufferSize int
 
-	// Hooks are the observer callbacks. nil means none. They are declared but not
-	// fired yet (roadmap 2.4E).
+	// Hooks are the observer callbacks. nil means none. The server fires the handshake,
+	// rejection, session and upgrade hooks; the packet and heartbeat hooks are declared
+	// but not fired yet (roadmap 2.4E).
 	Hooks *Hooks
 
 	// PayloadPreviewBytes is the opt-in size of PacketInfo.Preview: 0 disables
@@ -114,6 +115,13 @@ func (c *Options) getLogger() *slog.Logger {
 		return logger.Wrap(c.Logger)
 	}
 	return logger.Log
+}
+
+func (c *Options) getHooks() *Hooks {
+	if c == nil {
+		return (*Hooks)(nil).withDefaults()
+	}
+	return c.Hooks.withDefaults()
 }
 
 func (c *Options) getRequestChecker() CheckerFunc {

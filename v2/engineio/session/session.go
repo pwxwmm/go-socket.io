@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -41,6 +42,10 @@ type Session struct {
 	log       atomic.Pointer[slog.Logger] // baseLog plus the current transport
 
 	context interface{}
+
+	observer   *Observer
+	hookLocker sync.Mutex // orders Observer.Opened before Observer.Closed
+	lifetime   atomic.Pointer[context.Context]
 
 	upgradeLocker sync.RWMutex // guards conn, transport, closed, opened, the upgrade and heartbeat fields
 	closed        bool         // set by Close; a closed session is never upgraded
@@ -148,9 +153,12 @@ func (s *Session) Close() error {
 func (s *Session) close(reason string) error {
 	s.observe(reason, nil)
 	s.upgradeLocker.Lock()
+	var ended *closeCause // set when this call closes a session that opened
+	var lived time.Duration
 	if !s.closed && !s.opened.IsZero() {
 		c := s.cause.Load()
-		args := []any{"reason", c.reason, slog.Duration("duration", time.Since(s.opened))}
+		ended, lived = c, time.Since(s.opened)
+		args := []any{"reason", c.reason, slog.Duration("duration", lived)}
 		if c.err != nil {
 			args = append(args, "err", c.err)
 		}
@@ -164,6 +172,9 @@ func (s *Session) close(reason string) error {
 	}
 	s.stopPongTimer()
 	s.upgradeLocker.Unlock()
+	if ended != nil {
+		s.notifyClosed(ended, lived)
+	}
 
 	// An upgrade waiting on its connection ends with it, without switching.
 	if candidate != nil {
@@ -353,6 +364,9 @@ func (s *Session) Upgrade(transport string, conn transport.Conn) {
 }
 
 func (s *Session) InitSession() error {
+	s.hookLocker.Lock()
+	defer s.hookLocker.Unlock()
+
 	w, err := s.nextWriter(frame.String, packet.OPEN)
 	if err != nil {
 		if closeErr := s.Close(); closeErr != nil {
@@ -385,11 +399,15 @@ func (s *Session) InitSession() error {
 	// The open record is logged under the lock: close reads opened under it, so a
 	// concurrent close cannot log the session's close record before its open record.
 	s.upgradeLocker.Lock()
-	defer s.upgradeLocker.Unlock()
-	if !s.closed {
+	open := !s.closed
+	if open {
 		s.opened = time.Now()
 		s.logger().Debug("engineio: session open", "remote_addr", fmt.Sprint(s.conn.RemoteAddr()))
 		s.pingTimer = time.AfterFunc(s.params.PingInterval, s.ping)
+	}
+	s.upgradeLocker.Unlock()
+	if open && s.observer != nil {
+		s.observer.Opened()
 	}
 	return nil
 }
@@ -530,8 +548,30 @@ func (s *Session) setDeadline() error {
 }
 
 func (s *Session) upgrading(t string, conn transport.Conn) {
-	if !s.trackCandidate(conn) {
+	if s.observer == nil {
+		_ = s.runUpgrade(t, conn)
 		return
+	}
+	// The client may upgrade as soon as it read OPEN, before Opened returned.
+	s.hookLocker.Lock()
+	from := s.Transport()
+	s.hookLocker.Unlock()
+	ctx := s.observer.UpgradeStart(from, t)
+	s.observer.UpgradeEnd(ctx, from, t, s.runUpgrade(t, conn))
+}
+
+// The failures of an upgrade that no transport error explains.
+var (
+	errUpgradeClosed  = errors.New("session closed during the upgrade")
+	errUpgradePacket  = errors.New("unexpected packet during the upgrade")
+	errUpgradeSource  = errors.New("the transport cannot be upgraded from")
+	errUpgradeExpired = errors.New("upgrade timeout")
+)
+
+// runUpgrade performs the upgrade and returns why it did not switch the session.
+func (s *Session) runUpgrade(t string, conn transport.Conn) error {
+	if !s.trackCandidate(conn) {
+		return errUpgradeClosed
 	}
 	defer s.untrackCandidate(conn) // on failure: return the reservation, then close conn
 
@@ -553,7 +593,7 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 	if err != nil {
 		s.logger().Debug("engineio: upgrade probe failed", "err", err)
 
-		return
+		return err
 	}
 
 	if pt != packet.PING {
@@ -561,7 +601,7 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 			s.logger().Debug("engineio: close reader failed", "err", err)
 		}
 
-		return
+		return errUpgradePacket
 	}
 	// Wait to close the reader until after data is read and echoed in the reply.
 
@@ -583,7 +623,7 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 			s.logger().Debug("engineio: close reader failed", "err", closeErr)
 		}
 
-		return
+		return err
 	}
 
 	// echo
@@ -598,7 +638,7 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 			s.logger().Debug("engineio: close reader failed", "err", closeErr)
 		}
 
-		return
+		return err
 	}
 
 	if err = r.Close(); err != nil {
@@ -608,13 +648,13 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 			s.logger().Debug("engineio: close writer failed", "err", closeErr)
 		}
 
-		return
+		return err
 	}
 
 	if err = w.Close(); err != nil {
 		s.logger().Debug("engineio: close writer failed", "err", err)
 
-		return
+		return err
 	}
 
 	// Only a connection that can be paused, polling, is upgraded from. It keeps
@@ -622,7 +662,7 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 	p, ok := old.(Pauser)
 	if !ok {
 		// old transport doesn't support upgrading
-		return
+		return errUpgradeSource
 	}
 
 	stopNoops := make(chan struct{})
@@ -634,7 +674,7 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 	if err != nil {
 		s.logger().Debug("engineio: upgrade probe failed", "err", err)
 
-		return
+		return err
 	}
 
 	if pt != packet.UPGRADE {
@@ -642,13 +682,13 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 			s.logger().Debug("engineio: close reader failed", "err", closeErr)
 		}
 
-		return
+		return errUpgradePacket
 	}
 
 	if err = r.Close(); err != nil {
 		s.logger().Debug("engineio: close reader failed", "err", err)
 
-		return
+		return err
 	}
 
 	// Successful upgrade, unless the window has expired: Stop fails once expire has
@@ -656,14 +696,14 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 	// waiting is answered with NOOP and the payload stops before the session moves to
 	// conn.
 	if !expire.Stop() {
-		return
+		return errUpgradeExpired
 	}
 	p.Pause()
 	if u, ok := old.(upgrader); ok && u.Closed() {
 		return // its reader delivers what it has received and ends the session
 	}
 	if !s.switchTransport(t, conn) {
-		return
+		return errUpgradeClosed
 	}
 
 	if err := s.setDeadline(); err != nil { // the read deadline now applies to conn
@@ -674,6 +714,7 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 	if closeErr := old.Close(); closeErr != nil {
 		s.logger().Debug("engineio: close connection failed", "err", closeErr)
 	}
+	return nil
 }
 
 // noopInterval is the least time between two NOOPs of an upgrade: the Node server

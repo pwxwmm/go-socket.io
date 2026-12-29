@@ -14,7 +14,7 @@ import (
 // default noted on the field, never "unlimited"; a negative value is rejected by
 // Normalize. Logger, Hooks and Adapter keep their zero value (nil) as "not set": a
 // nil Logger is resolved by the instance logger policy of roadmap 2.4, nil Hooks
-// means no observer and a nil Adapter selects the in-memory adapter once 2.2 lands.
+// means no observer and a nil Adapter selects the in-memory adapter.
 type Options struct {
 	Logger                *slog.Logger
 	Engine                engineio.Options
@@ -126,8 +126,9 @@ type AdapterMessage struct {
 }
 
 // Hooks are the Socket.IO observer callbacks. The 16 fields and their signatures are
-// the contract; nothing fires a hook yet (roadmap 2.4S owns the fire points). Nil
-// fields mean no observer and callers must test the pointer and the field. Metadata
+// the contract. The server fires the Connect, Disconnect, Event, EmitStart, EmitEnd,
+// Broadcast and WriteBufferFull hooks; Emit, MessageQueued and the Adapter hooks are not
+// fired yet (roadmap 2.4S). Nil fields mean no observer and callers must test the pointer and the field. Metadata
 // is borrowed for the call; an observer that retains it must copy it. Start contexts
 // flow left to right, terminal hooks unwind right to left, and the runtime pairs
 // every start with exactly one terminal call. Hooks never signal an error handler.
@@ -150,10 +151,50 @@ type Hooks struct {
 	AdapterReceiveEnd   func(ctx context.Context, m AdapterMessage, err error, d time.Duration)
 }
 
+// withDefaults returns a copy of h in which every hook the server fires is set, so the
+// fire points test neither the pointer nor the field.
+func (h *Hooks) withDefaults() *Hooks {
+	var c Hooks
+	if h != nil {
+		c = *h
+	}
+	if c.ConnectStart == nil {
+		c.ConnectStart = func(ctx context.Context, _ SocketInfo) context.Context { return ctx }
+	}
+	if c.ConnectEnd == nil {
+		c.ConnectEnd = func(context.Context, SocketInfo, error, time.Duration) {}
+	}
+	if c.Disconnect == nil {
+		c.Disconnect = func(context.Context, SocketInfo, string, time.Duration) {}
+	}
+	if c.EventStart == nil {
+		c.EventStart = func(ctx context.Context, _ EventInfo) context.Context { return ctx }
+	}
+	if c.EventEnd == nil {
+		c.EventEnd = func(context.Context, EventInfo, EventResult) {}
+	}
+	if c.EmitStart == nil {
+		c.EmitStart = func(ctx context.Context, _ EmitInfo) context.Context { return ctx }
+	}
+	if c.EmitEnd == nil {
+		c.EmitEnd = func(context.Context, EmitInfo, error, time.Duration) {}
+	}
+	if c.BroadcastStart == nil {
+		c.BroadcastStart = func(ctx context.Context, _ BroadcastInfo) context.Context { return ctx }
+	}
+	if c.BroadcastEnd == nil {
+		c.BroadcastEnd = func(context.Context, BroadcastInfo, BroadcastResult, error) {}
+	}
+	if c.WriteBufferFull == nil {
+		c.WriteBufferFull = func(context.Context, SocketInfo) {}
+	}
+	return &c
+}
+
 // ChainHooks combines observers: start hooks thread the context left to right,
 // terminal hooks run right to left, and nil hooks and nil fields are skipped. The
-// skeleton returns nil, which is "no observer": nothing fires a hook until 2.4S, and
-// the combining behaviour is specified and tested by roadmap 2.4 (TestChainHooksOrder).
+// skeleton returns nil, which is "no observer": the
+// combining behaviour is specified and tested by roadmap 2.4 (TestChainHooksOrder).
 func ChainHooks(hs ...*Hooks) *Hooks { return nil }
 
 // LoggingHooks returns the hooks that write the log records of roadmap 2.4 to l. The

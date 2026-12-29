@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -13,56 +12,44 @@ import (
 
 	sio "github.com/sshaplygin/go-socket.io/v2"
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
-	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
-// TestSkeletonRuntimeIsExplicitlyUnavailable pins that nothing in the skeleton
-// pretends to work: every operation that needs the runtime reports ErrNotImplemented,
-// and the constructors return no usable object.
-func TestSkeletonRuntimeIsExplicitlyUnavailable(t *testing.T) {
+// TestZeroValues pins that the types only the server creates fail with a sentinel, and
+// do not panic, when an application makes them itself, and that the client half of the
+// descriptors says it has no runtime.
+func TestZeroValues(t *testing.T) {
 	ctx := context.Background()
 	n, s := &sio.Namespace{}, &sio.Socket{}
 	e, a := sio.NewEvent[string]("event"), sio.NewAckEvent[string, int]("ack")
-	if e.Name() != "event" || a.Name() != "ack" {
-		t.Fatal("descriptor name lost")
-	}
-
-	srv, serverErr := sio.NewServer(sio.Options{})
-	if srv != nil {
-		t.Fatal("NewServer returned a server")
-	}
-	nsp, nspErr := (*sio.Server)(nil).Namespace(ctx, "/")
-	if nsp != nil {
-		t.Fatal("Namespace returned a namespace")
-	}
+	on := func(context.Context, *sio.Socket, string) error { return nil }
+	_, nspErr := (*sio.Server)(nil).Namespace(ctx, "/")
 	_, ackErr := a.EmitWithAck(ctx, s, "")
 	_, broadcastErr := e.EmitTo(ctx, n.To("room").Except(s.ID()), "")
-	_, socketAckErr := s.RequestAck(ctx, parser.Packet{})
-
-	checks := map[string]error{
-		"NewServer": serverErr, "Namespace": nspErr, "EmitWithAck": ackErr, "EmitTo": broadcastErr,
-		"RequestAck": socketAckErr, "Emit": e.Emit(ctx, s, ""),
-		"Event.Handle": e.Handle(n, nil), "Event.HandleClient": e.HandleClient(nil, nil),
-		"AckEvent.Handle": a.Handle(n, nil), "AckEvent.HandleClient": a.HandleClient(nil, nil),
-		"Use": n.Use(nil), "OnRaw": n.OnRaw(nil), "SendPacket": s.SendPacket(ctx, parser.Packet{}),
-		"Join": s.Join("room"), "Leave": s.Leave("room"),
-		"Auth":     sio.Auth[string](nil)(ctx, s, nil),
-		"Shutdown": (*sio.Server)(nil).Shutdown(ctx), "Close": (*sio.Server)(nil).Close(),
-	}
-	for name, err := range checks {
-		if !errors.Is(err, sio.ErrNotImplemented) {
-			t.Errorf("%s: got %v, want ErrNotImplemented", name, err)
+	for name, c := range map[string]struct{ got, want error }{
+		"Namespace":      {nspErr, sio.ErrNamespaceClosed},
+		"Handle":         {e.Handle(n, on), sio.ErrNamespaceClosed},
+		"EmitTo":         {broadcastErr, sio.ErrNamespaceClosed},
+		"Emit":           {e.Emit(ctx, s, ""), sio.ErrSocketClosed},
+		"EmitWithAck":    {ackErr, sio.ErrSocketClosed},
+		"Join":           {s.Join("room"), sio.ErrSocketClosed},
+		"HandleClient":   {e.HandleClient(nil, nil), sio.ErrNotImplemented},
+		"HandleClient/2": {a.HandleClient(nil, nil), sio.ErrNotImplemented},
+		"Shutdown":       {(*sio.Server)(nil).Shutdown(ctx), nil},
+		"Close":          {(&sio.Server{}).Close(), nil},
+	} {
+		if !errors.Is(c.got, c.want) {
+			t.Errorf("%s: got %v, want %v", name, c.got, c.want)
 		}
 	}
-}
-
-// TestSkeletonNilReceivers pins the nil-safe metadata accessors, whose result must
-// not suggest a configured runtime.
-func TestSkeletonNilReceivers(t *testing.T) {
-	var n *sio.Namespace
-	var s *sio.Socket
-	if n.Name() != "" || n.Hooks() != nil || n.Logger() != nil || s.ID() != "" {
+	var nilNsp *sio.Namespace
+	var nilSocket *sio.Socket
+	if nilNsp.Name() != "" || nilNsp.Hooks() != nil || nilNsp.Logger() != nil || nilNsp.LocalSockets() != nil || nilSocket.ID() != "" {
 		t.Fatal("nil Namespace or Socket returned data")
+	}
+	rec := httptest.NewRecorder()
+	(&sio.Server{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/socket.io/?EIO=4&transport=polling", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d of a zero Server", rec.Code)
 	}
 }
 
@@ -156,20 +143,5 @@ func TestBroadcastOperatorIsImmutable(t *testing.T) {
 	rooms[0] = "changed"
 	if !reflect.DeepEqual(op, n.To("x")) {
 		t.Fatal("To kept the caller's slice")
-	}
-}
-
-// TestSkeletonServeHTTPAndHookConstructors pins that the http.Handler and the hook
-// constructors of the skeleton claim no behaviour: the handler answers 501 and the
-// constructors return nil, which is "no observer".
-func TestSkeletonServeHTTPAndHookConstructors(t *testing.T) {
-	var h http.Handler = &sio.Server{}
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/socket.io/?EIO=4&transport=polling", nil))
-	if rec.Code != http.StatusNotImplemented {
-		t.Fatalf("status %d, want %d", rec.Code, http.StatusNotImplemented)
-	}
-	if sio.ChainHooks(&sio.Hooks{}, nil) != nil || sio.LoggingHooks(slog.Default()) != nil {
-		t.Fatal("the skeleton hook constructors returned an observer")
 	}
 }

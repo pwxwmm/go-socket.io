@@ -2,14 +2,12 @@ package socketio
 
 import "errors"
 
-// ErrNotImplemented is returned by every operation of the v2 API skeleton that
-// needs the runtime. The runtime lands in roadmap stages 2.1 to 2.4; until then no
-// operation that returns this error has any effect.
-var ErrNotImplemented = errors.New("socketio: not implemented in the v2 API skeleton")
+// ErrNotImplemented is returned by the declared operations that have no runtime yet:
+// Event.HandleClient and AckEvent.HandleClient, which need the v2 client. They have no
+// effect.
+var ErrNotImplemented = errors.New("socketio: not implemented")
 
-// Sentinel errors of the runtime contract (roadmap 2.3). The skeleton never
-// returns them; they are declared so that consumers can match them with
-// errors.Is from the first runtime release.
+// Sentinel errors of the runtime contract (roadmap 2.3), matched with errors.Is.
 var (
 	// ErrNamespaceClosed is returned by Server.Namespace once shutdown has begun, and
 	// by a creation whose factory returned after shutdown began.

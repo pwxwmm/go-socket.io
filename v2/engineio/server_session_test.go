@@ -55,7 +55,7 @@ func TestNewSessionRegistersBeforeHandshake(t *testing.T) {
 	s := NewServer(nil)
 	conn := newBlockingConn()
 
-	ses, err := s.newSession(context.Background(), conn, "polling")
+	ses, err := s.newSession(&handshake{hooks: (*Hooks)(nil).withDefaults(), ctx: context.Background()}, conn, "polling")
 	require.NoError(t, err)
 
 	_, ok := s.sessions.Get(ses.ID())

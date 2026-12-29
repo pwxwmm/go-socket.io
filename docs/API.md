@@ -57,6 +57,8 @@ from the declaration, and `make graph` checks the package graph.
 | `namespace.go` | `Namespace.Name` | `(*Namespace) Name() string` |
 | `namespace.go` | `Namespace.Use` | `(*Namespace) Use(Middleware) error` |
 | `namespace.go` | `Namespace.OnRaw` | `(*Namespace) OnRaw(RawHandler) error` |
+| `namespace.go` | `Namespace.OnConnect` | `(*Namespace) OnConnect(func(ctx, *Socket) error) error` |
+| `namespace.go` | `Namespace.OnDisconnect` | `(*Namespace) OnDisconnect(func(ctx, *Socket, string)) error` |
 | `namespace.go` | `Namespace.To` | `(*Namespace) To(...Room) BroadcastOperator` |
 | `namespace.go` | `Namespace.Hooks` | `(*Namespace) Hooks() *Hooks`; nil-safe, for adapters in other modules |
 | `namespace.go` | `Namespace.LocalSockets` | `(*Namespace) LocalSockets() LocalSockets`; nil-safe, the adapter's seam to local sockets |
@@ -72,6 +74,8 @@ from the declaration, and `make graph` checks the package graph.
 | `socket.go` | `Socket.ID` | `(*Socket) ID() SocketID` |
 | `socket.go` | `Socket.SendPacket` | `(*Socket) SendPacket(ctx, parser.Packet) error` |
 | `socket.go` | `Socket.RequestAck` | `(*Socket) RequestAck(ctx, parser.Packet) (parser.Arguments, error)` |
+| `socket.go` | `Socket.Context` | `(*Socket) Context() context.Context` |
+| `socket.go` | `Socket.Disconnect` | `(*Socket) Disconnect() error` |
 | `socket.go` | `Socket.Join` | `(*Socket) Join(...Room) error` |
 | `socket.go` | `Socket.Leave` | `(*Socket) Leave(...Room) error` |
 | `socket.go` | `Room` | `type Room string` |
@@ -95,7 +99,7 @@ from the declaration, and `make graph` checks the package graph.
 | `options.go` | `BroadcastInfo` | `{Namespace, Event string; Rooms, Except []Room; Local bool}` |
 | `options.go` | `AdapterMessage` | `{Namespace, Kind string; Bytes int}` |
 | `options.go` | result values | `EventResultOK`, `EventResultError`, `EventResultNoHandler`, `EventResultDecodeError`, `EventResultClosed`; `ConnectResultOK`, `ConnectResultError`, `ConnectResultUnknownNamespace`; `AckResultOK`, `AckResultTimeout`, `AckResultClosed`, `AckResultCanceled`, `AckResultError`; `AdapterMessageBroadcast`, `AdapterMessageRequest`, `AdapterMessageResponse` |
-| `errors.go` | `ErrNotImplemented` | returned by every skeleton operation that needs the runtime |
+| `errors.go` | `ErrNotImplemented` | returned by `HandleClient`, which needs the v2 client |
 | `errors.go` | runtime errors | `ErrNamespaceClosed`, `ErrAckTimeout`, `ErrWriteBufferFull`, `ErrSocketClosed`, `ErrTooManyPendingAcks`, `ErrMessageTooLarge`, `ErrTooManyAttachments`, `ErrAckIDExhausted`; match with `errors.Is` |
 
 Socket.IO hook fields (`socketio.Hooks`):

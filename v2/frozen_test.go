@@ -72,7 +72,9 @@ func anyUses(fset *token.FileSet, file *ast.File) []string {
 	for _, decl := range file.Decls {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:
-			if d.Name.IsExported() {
+			// A method of an unexported type, such as one that implements
+			// context.Context, is not part of the contract.
+			if d.Name.IsExported() && (d.Recv == nil || ast.IsExported(receiverName(d.Recv.List[0].Type))) {
 				signature(d.Name.Name, d.Type)
 			}
 		case *ast.GenDecl:
@@ -164,6 +166,7 @@ func TestAnyUsesDetects(t *testing.T) {
 		{"exported function", "func F(v any) {}", 1},
 		{"exported method result", "type T struct{}\n\nfunc (T) M() any { return nil }", 1},
 		{"clean func type", "type H func(context.Context, string) error", 0},
+		{"method of an unexported type", "type t struct{}\n\nfunc (t) Value(key any) any { return nil }", 0},
 		{"unexported field", "type Opts struct{ payload any }", 0},
 		{"unexported func type", "type h func(any)", 0},
 		{"type parameter constraint", "type E[T any] struct{ name string }\n\nfunc N[T any](n string) E[T] { return E[T]{name: n} }", 0},
