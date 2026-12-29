@@ -18,6 +18,10 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   exactly once, also when the factory returns after `Shutdown` or `Close` began. A nil
   `Options.Adapter` selects the in-memory adapter. The server accepts no client yet:
   `ServeHTTP` answers 501 and the other operations return `ErrNotImplemented`.
+- The godoc of `Adapter` and `LocalSockets` states the lock rule for adapters: `AddAll`,
+  `Del`, `DelAll` and `SocketRooms` neither block nor call `LocalSockets`, and an adapter
+  holds no lock that they need while it calls `LocalSockets`. Methods called after `Close`
+  return and do not panic.
 - `RedactHandshake` has its body (roadmap 2.2): it drops the top-level `auth` member and the
   `authorization`, `cookie` and `proxy-authorization` members of `headers` (names compared
   without case) and keeps every other member byte for byte; nil yields nil and a value that

@@ -431,6 +431,72 @@ func TestMemoryAdapterConcurrent(t *testing.T) {
 	}
 }
 
+// socketLocks is a LocalSockets that takes the lock of the socket, as the server does.
+type socketLocks map[SocketID]*sync.Mutex
+
+func (l socketLocks) Deliver(_ context.Context, sid SocketID, _ parser.Packet) error {
+	l[sid].Lock()
+	defer l[sid].Unlock()
+	return nil
+}
+
+func (l socketLocks) Snapshot(sid SocketID) (RemoteSocket, bool) {
+	l[sid].Lock()
+	defer l[sid].Unlock()
+	return RemoteSocket{ID: sid}, true
+}
+
+// TestMemoryAdapterLockOrder changes and reads the membership of sockets under their locks,
+// as the server does, together with broadcasts and queries, which take the same locks through
+// LocalSockets: an adapter that held its own lock there would deadlock.
+func TestMemoryAdapterLockOrder(t *testing.T) {
+	const rounds = 500
+	ids := []SocketID{"a", "b"}
+	locks := socketLocks{}
+	for _, id := range ids {
+		locks[id] = &sync.Mutex{}
+	}
+	a := newMemoryAdapter(locks)
+	ctx := context.Background()
+	readers := []func() error{
+		func() error { _, err := a.Broadcast(ctx, testPacket, BroadcastOptions{}); return err },
+		func() error { _, err := a.Sockets(ctx, []Room{"red"}); return err },
+		func() error { _, err := a.FetchSockets(ctx, BroadcastOptions{}); return err },
+	}
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Go(func() {
+			for range rounds {
+				locks[id].Lock()
+				a.AddAll(id, []Room{id, "red"})
+				a.Del(id, "red")
+				if rooms := a.SocketRooms(id); !slices.Equal(rooms, []Room{id}) {
+					t.Errorf("%s is in rooms %v", id, rooms)
+				}
+				a.DelAll(id)
+				a.AddAll(id, []Room{id, "red"})
+				locks[id].Unlock()
+			}
+		})
+	}
+	for _, read := range readers {
+		wg.Go(func() {
+			for range rounds {
+				if err := read(); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("deadlock between a socket lock and a lock of the adapter")
+	}
+}
+
 func TestMemoryAdapterCloseAndServerSideEmit(t *testing.T) {
 	local := newFakeLocal("a")
 	a := newMemoryAdapter(local)

@@ -21,7 +21,14 @@ import (
 // publishes. Sockets and FetchSockets may return deduplicated partial data with a
 // deadline error. ServerSideEmit success means publication was accepted. Implementations
 // copy borrowed input they retain and return owned snapshots. Close releases adapter
-// workers and subscriptions, never an application-owned broker client.
+// workers and subscriptions, never an application-owned broker client. The other methods
+// may still be called after Close: they return, with an error or a result, and do not panic.
+//
+// The server calls AddAll, Del, DelAll and SocketRooms while it holds the lock of the
+// socket, also on the goroutine that reads the connection. These four neither block, on I/O
+// for example, nor call LocalSockets. LocalSockets takes the lock of the socket, so an
+// adapter holds no lock that one of the four needs while it calls LocalSockets: a broadcast
+// that waits for the socket and a join that holds it would deadlock.
 type Adapter interface {
 	AddAll(sid SocketID, rooms []Room)
 	Del(sid SocketID, room Room)
@@ -45,6 +52,10 @@ type AdapterFactory func(ctx context.Context, nsp *Namespace) (Adapter, error)
 // receives a broadcast from a peer selects local recipients from its own room
 // membership and calls Deliver for each. The memory adapter takes it as a constructor
 // argument, so its conformance tests run against a test double before the runtime exists.
+//
+// Both methods may wait for the lock of the socket, which the server holds while it calls
+// Adapter.AddAll, Del, DelAll or SocketRooms. An adapter therefore calls neither from these
+// four methods, nor while it holds a lock that one of them needs.
 type LocalSockets interface {
 	// Deliver queues pkt on the local socket sid and returns nil only when it was
 	// enqueued; BroadcastResult.LocalRecipients counts those successes. A socket that
@@ -102,7 +113,8 @@ func RedactHandshake(h json.RawMessage) (json.RawMessage, error) { return redact
 
 // memoryAdapter is the in-memory Adapter of a single server, after socket.io-adapter's
 // in-memory Adapter. It keeps the membership in both directions and reaches sockets only
-// through LocalSockets. Every lock is released before LocalSockets is called, so a
+// through LocalSockets. Every lock is released before LocalSockets is called, as Adapter
+// requires, so a
 // recipient that blocks in Deliver, or a Snapshot that reads the adapter, delays no
 // membership change.
 type memoryAdapter struct {
