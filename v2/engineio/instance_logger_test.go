@@ -44,8 +44,9 @@ func (renamed) Name() string { return "renamed" }
 // TestInstanceLogger runs two servers and two dialers of one process that share their
 // transports, each with its own logger, and makes the same failures in one after another. The
 // records of a failure reach only the logger of the instance it belongs to, and none reaches
-// slog.Default. The options, the shared transports and the package defaults stay as they were.
-// Not parallel: it sets slog.Default.
+// slog.Default, which has no record at all: logtest.SetDefault waits until the connections of
+// earlier tests, which can write there, have ended. The options, the shared transports and the
+// package defaults stay as they were. Not parallel: it sets slog.Default.
 func TestInstanceLogger(t *testing.T) {
 	global := logtest.NewRecorder()
 	logtest.SetDefault(t, global)

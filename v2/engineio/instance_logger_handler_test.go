@@ -13,6 +13,7 @@ import (
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal/logtest"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
@@ -91,6 +92,9 @@ func TestInstanceLoggerReentrant(t *testing.T) {
 						handled <- struct{}{}
 					})),
 				})
+				// Last cleanup: the polling peer writes the record of the poll that the closed
+				// session refuses, to slog.Default, after its reader has returned.
+				t.Cleanup(func() { logtest.Quiesce(t) })
 				ts := httptest.NewServer(srv)
 				t.Cleanup(ts.Close)
 				peer := dialRaw(t, tr, ts.URL)

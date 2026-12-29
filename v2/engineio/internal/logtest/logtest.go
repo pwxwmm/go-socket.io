@@ -6,6 +6,9 @@ import (
 	"context"
 	"log"
 	"log/slog"
+	"regexp"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -50,8 +53,12 @@ func (h *Recorder) WithAttrs(attrs []slog.Attr) slog.Handler {
 func (h *Recorder) WithGroup(string) slog.Handler { return h }
 
 // SetDefault makes h the default handler until Cleanup, which also restores the log
-// package's output and flags that slog.SetDefault changes; not for parallel tests.
+// package's output and flags that slog.SetDefault changes; not for parallel tests. It calls
+// Quiesce first, so that h gets no record of an earlier test: a connection without a logger
+// writes to the default handler of the time of the record.
 func SetDefault(t *testing.T, h slog.Handler) {
+	t.Helper()
+	Quiesce(t)
 	prev, prevOut, prevFlags := slog.Default(), log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(h))
 	t.Cleanup(func() { slog.SetDefault(prev); log.SetOutput(prevOut); log.SetFlags(prevFlags) })
@@ -77,6 +84,47 @@ func (h *Recorder) Find(msg string) (out []map[string]string) {
 	for _, m := range *h.recs {
 		if msg == "" || m["msg"] == msg {
 			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// engineCode matches a stack frame of an engineio package; testCode one of package testing,
+// which the goroutine of a test, a benchmark or TestMain has.
+var (
+	engineCode = regexp.MustCompile(`go-socket\.io/v2/engineio[./]`)
+	testCode   = regexp.MustCompile(`(?m)^testing\.`)
+)
+
+// Quiesce waits until no goroutine runs code of an engineio package, except the goroutines of
+// the tests themselves, and fails t when one still does after 5 seconds. A client that a test
+// has closed can still be writing the record of its last request, after its methods have
+// returned. A test calls Quiesce when it has closed what it started, or before it reads what
+// only its own instances may write. Not for parallel tests.
+func Quiesce(t testing.TB) {
+	t.Helper()
+	var left []string
+	for start := time.Now(); ; time.Sleep(time.Millisecond) {
+		if left = engineGoroutines(); len(left) == 0 {
+			return
+		}
+		if time.Since(start) > 5*time.Second {
+			break
+		}
+	}
+	t.Fatalf("%d goroutines still run engineio code:\n%s", len(left), strings.Join(left, "\n\n"))
+}
+
+// engineGoroutines returns the stacks of the goroutines that run engineio code outside a test.
+func engineGoroutines() (out []string) {
+	buf := make([]byte, 1<<16)
+	n := runtime.Stack(buf, true)
+	for ; n == len(buf); n = runtime.Stack(buf, true) {
+		buf = make([]byte, 2*len(buf))
+	}
+	for _, g := range strings.Split(string(buf[:n]), "\n\n") {
+		if engineCode.MatchString(g) && !testCode.MatchString(g) {
+			out = append(out, g)
 		}
 	}
 	return out
