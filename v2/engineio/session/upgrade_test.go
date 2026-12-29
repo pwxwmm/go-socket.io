@@ -148,7 +148,8 @@ func TestSessionPeerGoneAfterSwitch(t *testing.T) {
 
 // TestSessionWritePeerGone: a write that fails because the reader has found that the peer has
 // ended the connection, and closed it, ends the session with "transport close", although no
-// read has failed yet. On another connection a failed write is a "transport error".
+// read has failed yet, and so does that of OPEN. On another connection a failed write is a
+// "transport error".
 func TestSessionWritePeerGone(t *testing.T) {
 	peer, gone := newPeerConn(), newPeerConn()
 	peer.failWrites.Store(true)
@@ -159,5 +160,9 @@ func TestSessionWritePeerGone(t *testing.T) {
 		require.NoError(t, err)
 		require.ErrorIs(t, w.Close(), errWriteFailed)
 		require.Equal(t, want, s.CloseReason())
+
+		s = newTestSession(t, conn, "websocket")
+		require.ErrorIs(t, s.InitSession(), errWriteFailed)
+		require.Equal(t, want, s.CloseReason(), "after a failed OPEN")
 	}
 }

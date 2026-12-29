@@ -467,32 +467,10 @@ func (s *Session) Upgrade(transport string, conn transport.Conn) {
 }
 
 func (s *Session) InitSession() error {
-	w, err := s.nextWriter(frame.String, packet.OPEN)
-	if err != nil {
+	if err := s.failWrite(s.writeOpen()); err != nil {
 		if closeErr := s.Close(); closeErr != nil {
 			s.logger().Debug("engineio: session close failed", "err", closeErr)
 		}
-
-		return err
-	}
-
-	if _, err := s.params.WriteTo(w); err != nil {
-		if closeErr := w.Close(); closeErr != nil {
-			s.logger().Debug("engineio: close writer failed", "err", closeErr)
-		}
-
-		if closeErr := s.Close(); closeErr != nil {
-			s.logger().Debug("engineio: session close failed", "err", closeErr)
-		}
-
-		return err
-	}
-
-	if err := w.Close(); err != nil {
-		if closeErr := s.Close(); closeErr != nil {
-			s.logger().Debug("engineio: session close failed", "err", closeErr)
-		}
-
 		return err
 	}
 
@@ -506,6 +484,21 @@ func (s *Session) InitSession() error {
 		s.pingTimer = time.AfterFunc(s.params.PingInterval, s.ping)
 	}
 	return nil
+}
+
+// writeOpen writes the OPEN packet.
+func (s *Session) writeOpen() error {
+	w, err := s.nextWriter(frame.String, packet.OPEN)
+	if err != nil {
+		return err
+	}
+	if _, err := s.params.WriteTo(w); err != nil {
+		if closeErr := w.Close(); closeErr != nil {
+			s.logger().Debug("engineio: close writer failed", "err", closeErr)
+		}
+		return err
+	}
+	return w.Close()
 }
 
 // ping sends a PING and arms the timer that closes the session unless a PONG

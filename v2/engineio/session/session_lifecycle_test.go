@@ -215,12 +215,21 @@ func TestSessionInitSession(t *testing.T) {
 	s = newTestSession(t, conn, "polling")
 	require.ErrorIs(t, s.InitSession(), writerErr)
 	require.True(t, conn.isClosed())
+	require.Equal(t, "transport error", s.CloseReason())
 
 	closeErr := errors.New("flush failed")
 	conn = &scriptConn{wCloseErr: closeErr}
 	s = newTestSession(t, conn, "polling")
 	require.ErrorIs(t, s.InitSession(), closeErr)
 	require.True(t, conn.isClosed())
+	require.Equal(t, "transport error", s.CloseReason())
+
+	// ConnInitorFunc closes the session before OPEN: that is the first cause.
+	conn = &scriptConn{wCloseErr: closeErr}
+	s = newTestSession(t, conn, "polling")
+	require.NoError(t, s.CloseWithReason("server shutting down"))
+	require.ErrorIs(t, s.InitSession(), closeErr)
+	require.Equal(t, "server shutting down", s.CloseReason())
 }
 
 func TestSessionUpgrade(t *testing.T) {
