@@ -49,7 +49,8 @@ type clientConn struct {
 	posting sync.Mutex
 }
 
-// fail ends the connection after a request failed and returns the failure for logFailed.
+// fail ends the connection after a request failed and returns the failure for logFailed. A
+// record follows the end, and the release of the response, because its handler can block.
 // Once the payload is closed it does nothing and returns nil: the reader and writer report why
 // it closed, and CloseSession may still be sending.
 func (c *clientConn) fail(op string, err error) error {
@@ -69,7 +70,7 @@ func (c *clientConn) failPost(err error) error {
 	return err
 }
 
-// logFailed logs as msg what fail returned.
+// logFailed logs err as msg unless it is nil.
 func (c *clientConn) logFailed(msg string, err error) {
 	if err != nil {
 		c.log.Debug(msg, "err", err)
@@ -97,8 +98,24 @@ func (c *clientConn) Close() error {
 // fails: with a transport error, a status other than 200 or, for a poll, a wrong content
 // type. A poll response that cannot be used is no such failure: see endUnusable.
 func (c *clientConn) CloseSession() error {
-	var sendErr error
-	var rest discarded
+	failure, err := c.closeSession()
+	c.logClosing(failure)
+	return err
+}
+
+// closing holds the failures of closeSession for logClosing.
+type closing struct {
+	sendErr error
+	rest    discarded
+}
+
+func (c *clientConn) logClosing(f closing) {
+	c.logFailed("engineio: send close packet failed", f.sendErr)
+	c.logDiscarded(f.rest)
+}
+
+// closeSession is CloseSession without its records.
+func (c *clientConn) closeSession() (f closing, err error) {
 	c.endSession.Do(func() {
 		c.dropping.Lock()
 		dropped := c.dropped
@@ -116,17 +133,12 @@ func (c *clientConn) CloseSession() error {
 		}
 		resp, err := c.post(closeBody)
 		if err != nil {
-			sendErr = err
+			f.sendErr = err
 			return
 		}
-		rest = discardBody(resp.Body)
+		f.rest = discardBody(resp.Body)
 	})
-	err := c.Close()
-	if sendErr != nil {
-		c.log.Debug("engineio: send close packet failed", "err", sendErr)
-	}
-	c.logDiscarded(rest)
-	return err
+	return f, c.Close()
 }
 
 func (c *clientConn) Open() (transport.ConnParameters, error) {
@@ -279,51 +291,62 @@ func (c *clientConn) getOpen() {
 		return
 	}
 
-	defer func() {
-		c.logDiscarded(discardBody(resp.Body))
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		err = fmt.Errorf("invalid request: %s(%d)", resp.Status, resp.StatusCode)
-	}
-
-	if err == nil {
-		err = checkContentType(resp.Header.Get("Content-Type"))
-		if err != nil {
-			c.log.Debug("engineio: unsupported content type", "err", err)
-		}
-	}
-
-	if err != nil {
-		c.logFailed("engineio: get request failed", c.fail("get", err))
-
+	if c.refused(resp) {
 		return
 	}
 
 	c.remoteHeader.Store(resp.Header)
 
 	if err = c.Payload.FeedIn(resp.Body); err != nil {
-		c.endUnusable(err)
+		c.endUnusable(err, resp.Body)
 		c.log.Debug("engineio: get payload failed", "err", err)
 
 		return
 	}
+
+	c.logDiscarded(discardBody(resp.Body))
+}
+
+// refused reports whether resp, the answer to a GET, has another status than 200 or no
+// polling content type. It then ends the connection.
+func (c *clientConn) refused(resp *http.Response) bool {
+	var err, contentErr error
+	if resp.StatusCode != http.StatusOK {
+		err = fmt.Errorf("invalid request: %s(%d)", resp.Status, resp.StatusCode)
+	} else {
+		contentErr = checkContentType(resp.Header.Get("Content-Type"))
+		err = contentErr
+	}
+	if err == nil {
+		return false
+	}
+	failure := c.fail("get", err)
+	rest := discardBody(resp.Body)
+	c.logFailed("engineio: unsupported content type", contentErr)
+	c.logFailed("engineio: get request failed", failure)
+	c.logDiscarded(rest)
+	return true
 }
 
 // endUnusable ends the session when a response with status 200 could not be used: it was over
 // the read limit, cut off or malformed. The server knows nothing of that and keeps the session,
-// so it is told with CLOSE. Any other FeedIn error is a close, a pause or a passed deadline,
-// which the payload reports itself.
-func (c *clientConn) endUnusable(err error) {
+// so it is told with CLOSE, before the rest of body, which can be long. Any other FeedIn error
+// is a close, a pause or a passed deadline, which the payload reports itself. In both cases
+// endUnusable releases body.
+func (c *clientConn) endUnusable(err error, body io.ReadCloser) {
 	switch {
 	case errors.Is(err, payload.ErrTooLarge): // the only one that does not close the payload
 		if !c.Payload.Closed() {
 			err = c.Payload.Store("get", err)
 		}
 	case !c.Payload.Closed() || err == io.EOF: // io.EOF: Close or CloseSession
+		c.logDiscarded(discardBody(body))
 		return
 	}
-	_ = c.CloseSession() // always nil; sends nothing when the connection has been dropped
+	end, _ := c.closeSession() // always nil; sends nothing when the connection has been dropped
+	rest := discardBody(body)
+	c.logClosing(end)
+	c.logDiscarded(rest)
 	c.log.Debug("engineio: get response unusable", "err", err)
 }
 
@@ -352,28 +375,12 @@ func (c *clientConn) serveGet(after <-chan struct{}) {
 			return
 		}
 
-		if resp.StatusCode != http.StatusOK {
-			err = fmt.Errorf("invalid request: %s(%d)", resp.Status, resp.StatusCode)
-		}
-
-		if err == nil {
-			err = checkContentType(resp.Header.Get("Content-Type"))
-			if err != nil {
-				c.log.Debug("engineio: unsupported content type", "err", err)
-			}
-		}
-
-		if err != nil {
-			c.logDiscarded(discardBody(resp.Body))
-
-			c.logFailed("engineio: get request failed", c.fail("get", err))
-
+		if c.refused(resp) {
 			return
 		}
 
 		if err = c.Payload.FeedIn(resp.Body); err != nil {
-			c.endUnusable(err) // before the rest of the body, which can be long
-			c.logDiscarded(discardBody(resp.Body))
+			c.endUnusable(err, resp.Body)
 
 			return
 		}
