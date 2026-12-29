@@ -2,10 +2,12 @@ package payload
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -235,6 +237,97 @@ func TestWriteBatchFailurePartial(t *testing.T) {
 				require.True(t, p.Closed())
 			})
 		})
+	}
+}
+
+// TestWriteBatchReleasesData: once WriteBatch has returned, no packet of it stays queued, also
+// when a FlushOut has taken the first ones, and it does not return while a FlushOut encodes.
+func TestWriteBatchReleasesData(t *testing.T) {
+	boom := errors.New("boom")
+	for name, end := range map[string]func(*Payload) error{
+		"close": func(p *Payload) error { _ = p.Close(); return io.EOF },
+		"fail":  func(p *Payload) error { return p.Fail("write", boom) },
+	} {
+		for _, tc := range []struct{ size, taken int }{{1, 0}, {1, 1}, {5, 0}, {5, 2}} {
+			t.Run(fmt.Sprintf("%s/%d of %d taken", name, tc.taken, tc.size), func(t *testing.T) {
+				p := New(0, 0)
+				f := &flush{wake: make(chan struct{}, 1)}
+				res := batchAsync(p, func() []Packet { return messages("a", "b", "c", "d", "e")[:tc.size] })
+				p.writerChan <- f // a FlushOut hands over its ticket
+				p.addTicket(f)
+				<-f.wake
+
+				p.queue.mu.Lock() // held by a FlushOut that encodes its body
+				want := end(p)
+				select {
+				case got := <-res:
+					p.queue.mu.Unlock()
+					t.Fatalf("returned %v while the packets were read", got)
+				case <-time.After(20 * time.Millisecond):
+				}
+				p.queue.items = p.queue.items[tc.taken:]
+				p.queue.mu.Unlock()
+
+				require.Equal(t, batchResult{0, want}, <-res)
+				p.queue.mu.Lock()
+				defer p.queue.mu.Unlock()
+				require.Empty(t, p.queue.items)
+			})
+		}
+	}
+}
+
+// TestWriteBatchDataReused ends the payload at random moments while batches are flushed. The
+// caller overwrites the data as soon as WriteBatch returns; the bytes of no body change, and
+// the race detector sees no read of them.
+func TestWriteBatchDataReused(t *testing.T) {
+	ends := map[string]func(p *Payload, cancel func()){
+		"close":   func(p *Payload, _ func()) { _ = p.Close() },
+		"fail":    func(p *Payload, _ func()) { _ = p.Fail("write", errors.New("boom")) },
+		"context": func(_ *Payload, cancel func()) { cancel() },
+		"timeout": func(*Payload, func()) {}, // the write deadline passes
+		"pause":   func(p *Payload, _ func()) { p.Pause() },
+	}
+	const size = 64 << 10
+	for name, end := range ends {
+		for _, limit := range []int{0, size + 1, 2*size + 3} { // all packets, one or two in a body
+			for _, count := range []int{1, 4} {
+				t.Run(fmt.Sprintf("%s/limit %d/%d packets", name, limit, count), func(t *testing.T) {
+					for range 12 {
+						p := New(0, limit)
+						ctx, cancel := context.WithCancel(t.Context())
+						after := time.Duration(rand.IntN(300)) * time.Microsecond
+						if name == "timeout" {
+							_ = p.SetWriteDeadline(time.Now().Add(after))
+						}
+						data := bytes.Repeat([]byte("a"), size)
+						var bodies bytes.Buffer
+						flushed := make(chan struct{})
+						go func() {
+							defer close(flushed)
+							for p.FlushOutContext(ctx, &bodies) == nil && !p.Closed() {
+							}
+						}()
+						var ending sync.WaitGroup
+						ending.Go(func() {
+							time.Sleep(after)
+							end(p, cancel)
+						})
+						_, _ = p.WriteBatch(func() []Packet {
+							return slices.Repeat([]Packet{{Frame: frame.String, Type: packet.MESSAGE, Data: data}}, count)
+						})
+						for i := range data {
+							data[i] = 'X'
+						}
+						ending.Wait()
+						_ = p.Close()
+						<-flushed
+						cancel()
+						require.False(t, bytes.ContainsRune(bodies.Bytes(), 'X'), "a body has bytes of after WriteBatch")
+					}
+				})
+			}
+		}
 	}
 }
 

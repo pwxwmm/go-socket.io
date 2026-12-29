@@ -406,8 +406,10 @@ peer against the WebSocket transport when its dependencies are installed.
     each message with `NextWriter`;
   - returns the number n of messages written and, when a message was not written, the error
     that a single writer of that message gets. The messages before n are written, those from n
-    on are not sent, except that a client can have received a part of a response whose write
-    failed;
+    on are not sent. Only when the session ends during the write of a response can the client
+    have received more: a part of a response whose write failed, or all of one that a close
+    overtook, because `WriteBatch` returns at once then, as a single writer does;
+  - reads the data of the messages only until it returns, whatever the result;
   - treats an upgrade as no failure: the messages not written on polling go out on websocket,
     one after another, and none is lost or sent twice. There a message of another goroutine can
     come between two of them, as between two `NextWriter` calls, so a caller with binary groups

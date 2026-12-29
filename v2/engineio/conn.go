@@ -40,8 +40,8 @@ type BatchWriter interface {
 	// WriteBatch waits until the client polls, calls take once and sends the messages that
 	// take returns, in order and with no other message between them, in the response to that
 	// poll. It returns once they are written. take runs while the poll waits, so it must not
-	// block; it may return no messages. Every packet must be of type MESSAGE, and its Data
-	// must not change until WriteBatch returns.
+	// block; it may return no messages. Every packet must be of type MESSAGE. Its Data must not
+	// change until WriteBatch returns; then the caller can reuse it, whatever the result.
 	//
 	// On a transport that sends each message on its own, as websocket does, WriteBatch
 	// returns errors.ErrUnsupported itself and does not call take; the caller then uses
@@ -49,10 +49,13 @@ type BatchWriter interface {
 	//
 	// It returns the number of messages written. When that is less than the number of
 	// messages taken, the error is the one that the writer of the first message not written
-	// would have returned, and WriteBatch sends none of the messages from that one on; when the
-	// write of the response itself failed, the client can still have received a part of it. An
-	// upgrade to another transport is no error: the messages that were not written before it
-	// are sent on the new transport, one after another, where a message of another goroutine
-	// can come between them, as between two NextWriter calls.
+	// would have returned, and WriteBatch sends none of the messages from that one on. The
+	// client can have received more than n messages only when the session ended during the write
+	// of the response: a part of them when the write failed, or all when the session was closed,
+	// because WriteBatch then returns without the result of the write, as a writer does.
+	//
+	// An upgrade to another transport is no error: the messages that were not written before it
+	// are sent on the new transport, one after another, where a message of another goroutine can
+	// come between them, as between two NextWriter calls.
 	WriteBatch(take func() []payload.Packet) (n int, err error)
 }

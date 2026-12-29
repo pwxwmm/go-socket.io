@@ -156,7 +156,8 @@ func (p *Payload) wait(item *queued, paused <-chan struct{}) (stopped bool, err 
 // WriteBatch writes several packets with one call: it waits for a FlushOut as NextWriter
 // does, then calls take once and hands it the packets that take returns, so that they share
 // its body. It returns once they are written. take must not block, because the poll waits for
-// it, and may return no packets; WriteBatch keeps their Data until it returns.
+// it, and may return no packets. Their Data must not change until WriteBatch returns; then
+// nothing reads it any more, whatever the result.
 //
 // The packets are written in order, with no packet of another writer between two of them.
 // Those that do not fit the write limit, which must not change meanwhile, go out with the
@@ -164,12 +165,16 @@ func (p *Payload) wait(item *queued, paused <-chan struct{}) (stopped bool, err 
 //
 // WriteBatch returns the number n of packets written. When n is less than the number that
 // take returned, err is not nil: it is the error that the writer of the packet n would have
-// returned, and this call writes neither that packet nor a later one; the peer can still
-// have received a part of a body whose write failed. If take was not called, n is 0 and err
-// is the error of NextWriter. A packet that is invalid or larger than the write limit alone
-// does not close the payload: the packets before it are written, and the caller can go on
-// with those after it. After Pause, n and an error that is Temporary tell the caller which
-// packets another connection has to carry.
+// returned, and this call writes neither that packet nor a later one, with two exceptions. The
+// peer can have received a part of a body whose write failed. When the payload closes while a
+// body is being written, WriteBatch does not wait for the result, as the writer does not: the
+// packets of that body are not counted, and the peer can receive them. If take was not
+// called, n is 0 and err is the error of NextWriter.
+//
+// A packet that is invalid or larger than the write limit alone does not close the payload:
+// the packets before it are written, and the caller can go on with those after it. After
+// Pause, n and an error that is Temporary tell the caller which packets another connection
+// has to carry.
 func (p *Payload) WriteBatch(take func() []Packet) (n int, err error) {
 	f, err := p.getFlush()
 	if err != nil {
@@ -192,7 +197,7 @@ func (p *Payload) WriteBatch(take func() []Packet) (n int, err error) {
 			_, err = p.wait(item, nil) // a FlushOut after Resume has taken it
 		}
 		if err != nil {
-			p.withdraw(items[n+1:])
+			p.release(items[n:])
 			return n, err
 		}
 	}
@@ -228,6 +233,15 @@ func (p *Payload) withdraw(items []*queued) bool {
 	}
 	p.queue.items = slices.Delete(p.queue.items, i, i+len(items))
 	return true
+}
+
+// release takes back the Data of items, the last ones of a batch: it withdraws those that are
+// still queued. The body of a packet that a FlushOut has taken is encoded before the queue is
+// unlocked, so nothing reads the Data of any of them afterwards.
+func (p *Payload) release(items []*queued) {
+	for len(items) > 0 && !p.withdraw(items) {
+		items = items[1:]
+	}
 }
 
 // FlushOut is FlushOutContext with a context that is never cancelled.
@@ -444,10 +458,14 @@ func (p *Payload) addTicket(f *flush) {
 
 // take removes the longest prefix of the queue that fits the write limit and
 // returns it with its body. A first packet that cannot fit is dropped, its
-// writer gets the error and take returns a nil body.
+// writer gets the error and take returns a nil body, as it does for an empty queue. Nothing
+// reads the Data of the packets once take has returned.
 func (p *Payload) take() ([]*queued, []byte) {
 	p.queue.mu.Lock()
 	defer p.queue.mu.Unlock()
+	if len(p.queue.items) == 0 { // a batch took its packets back when the payload closed
+		return nil, nil
+	}
 
 	packets := make([]Packet, len(p.queue.items))
 	for i, item := range p.queue.items {
