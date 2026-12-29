@@ -233,8 +233,8 @@ defined by the stage named; all are additions to the frozen declarations.
 | Payload preview redaction: the `engineio` redactor type and its `Options` field | 2.4E, with the Socket.IO supplier in 2.4S |
 | Binding a codec to an event descriptor; constructors without handler reflection | 2.3S |
 | Lifecycle context of `Namespace` | 2.3S |
-| `engineio.Lifecycle`, the optional interface of `engineio.Conn` with the session context and the close reasons ([ROADMAP 2.0](ROADMAP.md#20-generic-api-and-lifecycle-contract)) | 2.3S (S0E) |
-| `AckError`, the typed form of the acknowledgement error envelope ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *Typed ack errors*) | 2.3S (S2) |
+| `engineio.Lifecycle`, the optional interface of `engineio.Conn` with the session context, the close reasons and the handshake request, and the type `HandshakeRequest` ([ROADMAP 2.0](ROADMAP.md#20-generic-api-and-lifecycle-contract)) | 2.3S (S0E) |
+| `AckError`, the typed form of the acknowledgement error envelope ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *Typed ack errors*), and `ConnectError`, a rejection with `data` (*Identity and connect order*) | 2.3S (S2) |
 | The v1 continuity declarations of the root ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *v1 continuity*): `Namespace.OnConnect`, `Namespace.OnDisconnect`, `Namespace.OnError`, `Namespace.RoomLen`, `Namespace.Sockets`; `Socket.Context`, `Socket.Connected`, `Socket.Disconnect`, `Socket.Close`, `Socket.Handshake`, `Socket.RemoteHeader`, `Socket.RemoteAddr`, `Socket.LocalAddr`, `Socket.URL`, `Socket.To`, `Socket.Rooms`, `Socket.LeaveAll`; the type `Handshake`; `SetData` and `Data`; `Server.Count`; `Event.PlainAck` and `AckEvent.PlainAck` | 2.3S |
 | Delivery of a received `ServerSideEmit` to application handlers, and acknowledgements of server-side emits | 4b, additively, with 2.3S for the namespace side |
 | Further broadcast flags: volatile, compress, timeout | a later stage, additive |
@@ -242,6 +242,7 @@ defined by the stage named; all are additions to the frozen declarations.
 | Behaviour of `ChainHooks` and `LoggingHooks`, and every hook fire point | 2.4E and 2.4S |
 | The in-memory adapter and the runtime behind every declaration | 2.2, 2.1 to 2.4 |
 | `client/`, with the v1 names of ROADMAP 2.3 *v1 continuity*: `New`, the v1 `With*` options except `WithPerMessageDeflate`, with `WithAuth` and the reconnection options, `Client.Connect`, `Client.Close`, `Client.OnConnect`, `Client.OnDisconnect`, `Client.OnError` and the reconnect callbacks; `*Client` implements `ClientRegistration` | 2.3C |
+| The root additions of the Admin UI: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces`, `Socket.Snapshot`, `Socket.Flush`, `Socket.Abort`, `BroadcastOperator.SendPacket`, `Namespace.Commands`, `SocketCommander`, `LocalCommander` and their types; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract | 5L-B (B1, B2) |
 | The legacy fields of `engineio.Options` outside the two above, including `WriteBufferSize` | 2.1 |
 | `parser.Format` with `FormatJSON` (the zero value) and `FormatMessagePack`, `parser.EncodeMessagePack` and `parser.DecodeMessagePack`; the field `Options.Parser` and the client option `WithParser` ([ROADMAP 2.3M](ROADMAP.md#23m-opt-in-messagepack-parser)) | 2.3M, after M3A |
 

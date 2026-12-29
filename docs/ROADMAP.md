@@ -2325,7 +2325,7 @@ single call cannot be required to hit.
   servers do not send logs to each other's handlers or the global fallback.
 - **`adaptertest`** package in the root module: conformance suite any adapter runs
   against itself (like `fstest.TestFS`): join/leave, broadcast to room, except, local
-  flag, a join concurrent with a broadcast under a lock that both share (2.2), every method
+  flag, a join concurrent with a broadcast without a deadlock (2.2), every method
   after `Close`, fetch across two adapters, server-side emit, peer loss with timeout, both
   adapter hooks firing, and the generic 2.2 *Readiness* cases: for a backend with
   peers, a socket added to the new adapter immediately after construction returns, then
