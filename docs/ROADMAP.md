@@ -28,14 +28,15 @@ owning contract and consumer fixtures together.
 | --- | --- | --- | --- |
 | 2A | API design | Generic API and lifecycle contract with compile fixtures | G2: `make g2` |
 | 2B | G2 and owner authorization to continue v2 | 2.1 Engine.IO (`engineio/`); 2.2 memory adapter (root `adapter.go`, against the frozen `LocalSockets`, no edit of `namespace.go`); 2.3P Socket.IO codec (`parser/`) | all three integrate against frozen contracts |
-| 2C | 2B | 2.3S server/namespace runtime (root socket files, including the body of `Namespace.LocalSockets` and the server declarations of 2.3 *v1 continuity*); 2.3C client (`client/`, with the names and reconnection of 2.3 *v1 continuity*) | typed Go/Node tests, lifecycle tests (including `TestNamespaceReadiness`, 2.3S) and the *v1 continuity* acceptance pass; dispatch baseline recorded |
-| 2D | 2C | one owner propagates instance loggers across runtime packages | logger precedence/isolation tests pass |
-| 2E | 2D | 2.4E Engine.IO hook fire points; 2.4S Socket.IO hook fire points; 2.4O OTel bridge (`contrib/otel`) against frozen hook fixtures | all hook, span, metric and overhead checks pass |
-| 2F | 2E | 2.5T conformance/framework tests; 2.5D migration/examples/docs; 2.5M T3 (`cmd/socketio-migrate`) | M3 acceptance; publication verification at tag time |
+| 2C-S | 2B | 2.3S server/namespace runtime (root socket files, including the body of `Namespace.LocalSockets` and the server declarations of 2.3 *v1 continuity*), with the server part of 2.5T; stages S0E to S5 below | the server part of the *v1 continuity* acceptance, the 2.0 lifecycle tests with `TestNamespaceReadiness`, the Node tests of SN and the official Socket.IO suite pass; dispatch baseline recorded |
+| 2D | 2C-S for the root part; the Engine.IO part follows S0E | one owner per part propagates instance loggers: 2D-E `engineio/`, 2D-R the root | logger precedence/isolation tests pass |
+| 2E | 2D | 2.4E Engine.IO hook fire points (after 2D-E); 2.4S Socket.IO hook fire points (after 2D-R and 2.4E); 2.4O OTel bridge (`contrib/otel`) against frozen hook fixtures | all hook, span, metric and overhead checks pass |
+| 2C-C | S2 and S4 of 2C-S; scheduled after 5L-B | 2.3C client (`client/`, with the names and reconnection of 2.3 *v1 continuity*) | typed Go/Node tests in both directions and the client part of the *v1 continuity* acceptance pass; the client cases of 2.4 (2.4, *Tests without a Go client*) pass |
+| 2F | 2E, 2C-C | the client part of 2.5T (framework tests); 2.5D migration/examples/docs; 2.5M T3 (`cmd/socketio-migrate`) | M3 acceptance; publication verification at tag time |
 | 3A | M3 | freeze chat event schema; then server, browser/CLI and load client in separate directories | M4 single-server acceptance |
-| 5L-A | M3 | freeze single-server admin observation, snapshot/watermark types, command capability and command-result contracts, session-store interface and advertised features; pin the UI release and instrumentation fixtures | 5L contract gate |
-| 5L-B | 5L-A | core observers/snapshots; admin wire/auth module; memory-adapter command capability; browser tests against the pinned UI | M3A acceptance |
-| 2M | M3A | 2.3M MessagePack parser: `parser/` (new files and `testdata/msgpack`); `internal/mpack`; in `adapter/codec` only the move of `mpread.go` and `mpwrite.go` with their callers `broadcast.go` and `response.go` (the first 2M PR; overlaps 4A and 5C-A, see 2.3M *Delivery*); the two `internal/mpack` rules in `graph_test.go`; the root `Options.Parser` field with its reader/writer selection; `WithParser` in `client/`; the binary-frame case of the 2.4S redactor; the `-parser` flag of `_examples/admin`; the server-address setting of the 5L browser tests; the extension of the v2 Node CI job that 2.5T creates (that job only) with its classifier entry; no other wave waits for it | 2.3M DoD and Acceptance |
+| 5L-A | 2B | freeze single-server admin observation, snapshot/watermark types, command capability and command-result contracts, session-store interface and advertised features; pin the UI release and instrumentation fixtures | 5L contract gate |
+| 5L-B | 5L-A, 2C-S, 2D, 2E | core observers/snapshots; admin wire/auth module; memory-adapter command capability; browser tests against the pinned UI | M3A acceptance |
+| 2M | M3, M3A | 2.3M MessagePack parser: `parser/` (new files and `testdata/msgpack`); `internal/mpack`; in `adapter/codec` only the move of `mpread.go` and `mpwrite.go` with their callers `broadcast.go` and `response.go` (the first 2M PR; overlaps 4A and 5C-A, see 2.3M *Delivery*); the two `internal/mpack` rules in `graph_test.go`; the root `Options.Parser` field with its reader/writer selection; `WithParser` in `client/`; the binary-frame case of the 2.4S redactor; the `-parser` flag of `_examples/admin`; the server-address setting of the 5L browser tests; the extension of the CI job `conformance-v2` (that job only) with its classifier entry; no other wave waits for it | 2.3M DoD and Acceptance |
 | 4A | M4 | freeze codec fixtures and adaptertest cases; then Redis and NATS modules independently | each passes shared conformance suite |
 | 4B | 4A | cluster chat profile; mixed Go/Node Redis tests in separate test directories | M5 cluster acceptance |
 | 5C-A | M5, M3A | freeze the 5C additions to the 5L contracts: the node snapshot/watermark adapter interface, the broker encoding of remote commands and the shared-store implementation contract; 5L-A signatures do not change | 5C contract gate |
@@ -51,18 +52,124 @@ owning contract and consumer fixtures together.
 
 Each join builds/tests the whole v2 module and affected child modules. Mocks
 support isolated development; integration and release gates exercise real peers.
+The working single server comes first: 2C-S, 2D, 2E and 5L, then the Go client (2C-C) and
+the migration tool and documentation (2F). 5L needs no Go client, so M3A can be accepted
+before M3. No tag precedes M3: its content and release conditions are those of
+[Milestones](#milestones), the client and the tool included.
 2.5M writes its own module `cmd/socketio-migrate`, its CI job (the workflow job, its
 change-classifier entry and its place in `ci-ok`) and the `CLAUDE.md` layout row of the
 module, and joins no earlier gate: its T1 may start during 2B or 2C, each of its goldens
 using only declarations already on `master`, T2 starts once the 2.3S and 2.3C declarations it targets are on `master`,
 and T3 belongs to 2F (2.5M).
 
+### Stages to the single server with Admin UI
+
+One stage is one PR. The base of 2.3S, 2.4E, 2.4S and 2.4O is the proof of concept
+`poc/v2-traces` at `2d099ed7`; each stage takes the POC files named here, corrects them
+to this contract and never merges the branch. The hook calls of the POC stay out of 2.3S
+(2.4 takes them), and so does a file the stage does not name. Budgets are added Go lines,
+non-test/test; JavaScript and documentation are extra. A stage reports its real count.
+
+The longest path is A, S0E, S1a, S1b, S4, S5, 2.4S, B1, B4, B5. The Engine.IO stages 2D-E
+and 2.4E run beside S1a to S5, S2, S3 and S4 beside each other, 2.4O-A and B3 beside 2.4S.
+
+Stages that do not depend on each other own different files and run at the same time. A is
+the batched polling write of 2.1 (`engineio.BatchWriter`). All stages append to
+`docs/API.md`, `v2/CHANGELOG.md`, `docs/V2_PROTOCOL.md` and `internal/fixtures/positive/`,
+and add their own CI job, classifier entry and make target; the later PR rebases. S2 and
+S3 add fields to `Socket` and change nothing else in `socket.go`, which S4 owns.
+
+DoD of every stage, on top of its own command, from `v2/`:
+
+```sh
+go test -race -count=1 ./...
+go test -race -count=20 -cpu 1,4 -run '<new concurrency tests>' <packages>
+make graph freeze fixtures
+make lint
+make conformance-deps conformance
+(cd .. && go test ./.github/changes)
+```
+
+Each new declaration has its API.md row, a positive compile fixture and godoc. Each new
+concurrency test fails when its fix is removed. A command with `-run` counts only when
+every name listed in it reports a pass and none is skipped. From S1a on, the root test
+package fails when a library goroutine remains after cleanup, as
+`engineio/upgrade_guard_test.go` does.
+
+**2.3S, server runtime.**
+
+| Stage | After | Content | Owned files | POC source | Budget |
+| --- | --- | --- | --- | --- | --- |
+| S0E | A | session context of 2.0 and close reasons on the connection (`engineio.Lifecycle`, 2.0) | `engineio/conn.go`, `engineio/server.go`, new `engineio/session/lifecycle.go`, `engineio/session/session.go` | the context, `CloseReason` and `CloseWithReason` of `engineio/session/observer.go`; from `observe.go` only the `SetLifetime` call | 80/200 |
+| S0N | none | `NewServer`, `Server.Namespace` with *Creation* and *Shutdown* of 2.2; adapter ownership; the 1024 default; the nil-`Adapter` godoc | `server.go`, `namespace.go`, `options.go`, new `readiness_test.go`, `skeleton_test.go` | `server.go`: `creation`, `Namespace`, `create`, `lookup`, `begin`, `finish`, `wait` | 220/500 |
+| S1a | S0E, S0N | accept loop, session reader and writer, outbound queue, CONNECT, `Use`, `Auth`, `OnConnect`, `OnDisconnect`, `Context`, `Connected`, `Disconnect`, `SendPacket`, inbound and outbound limits, `ServeHTTP`, basic `Shutdown`/`Close`, root goroutine check; it keeps the handshake request (headers, URL, addresses), the auth payload and the creation time for S3 | `server.go`, `namespace.go`, `socket.go`, `errors.go`, new `session.go`, `outbound.go`, `connect.go` (the CONNECT task), `dispatch.go` (the worker, which runs `OnDisconnect`) | `session.go`, `outbound.go`, the matching parts of `server.go`, `socket.go`, `namespace.go`; from `runtime_test.go` and `polling_test.go` the peers and the connect, disconnect, overflow and polling tests | 1000/1300 |
+| SN | S1a | Node harness: `socket.io-client` 4 against a Go server, in the `conformance-v2` job; cases for CONNECT, auth, `connect_error`, disconnect from both sides; each later stage adds a file of cases | `internal/conformance/`, `Makefile`, `.github/workflows/ci.yaml`, `.github/changes/` | none | 0/500 |
+| S1b | S1a; merges after SN | descriptors and codecs, handler queue and worker, `OnRaw`, acks, `EmitWithAck`, `Join`, `Leave`, broadcast, `LocalSockets` | new `codec.go`, `local.go` (`LocalSockets`, broadcast); `dispatch.go`, `event.go`, `socket.go`, `namespace.go`, `adapter.go` | `codec.go`, `dispatch.go`, `event.go`, the matching parts of `socket.go` and `namespace.go` | 600/1000 |
+| S2 | S1b | `OnError` with its whole table, the log levels, `PlainAck`, `AckError` | `dispatch.go`, `codec.go`, `event.go`, `connect.go`, `errors.go`, `namespace.go` | none | 300/900 |
+| S3 | S1b | `Handshake`, `RemoteHeader`, `RemoteAddr`, `LocalAddr`, `URL`, `SetData`, `Data`, `Rooms`, `LeaveAll`, `Socket.To`, `RoomLen`, `Sockets`, full `Snapshot` | new `handshake.go`, `data.go`, `rooms.go`; `local.go`, `adapter.go` (godoc) | `Snapshot` only as a placeholder to replace | 400/900 |
+| S4 | S1b | `Socket.Close`, the application-close drain, final `Shutdown`/`Close`, `Server.Count`, `TestNamespaceReadiness` R1 to R9 | `session.go`, `outbound.go`, `server.go`, `socket.go`, `readiness_test.go` | none | 200/800 |
+| S5 | S2, S3, S4, SN | official `socket.io-protocol` v5 suite; the Node script of 2.5, reconnection after a `Shutdown` restart included; the Go/Node handshake comparison; `BenchmarkEventDispatch` and the baseline | `internal/conformance/`, new `bench_test.go`, `.github/workflows/ci.yaml` | `BenchmarkPollingDrain` | 0/700 |
+
+SN and S5 are the server part of 2.5T.
+
+| Stage | Command of the DoD | Accepted when |
+| --- | --- | --- |
+| S0E | `go test -race -run '^(TestLifetimeContext\|TestCloseReason)$' ./engineio/...` | the context carries a value of the request, has no deadline and outlives the request on both transports and across an upgrade; the first close cause wins; the accepted connection satisfies `engineio.Lifecycle` at compile time |
+| S0N | `go test -race -run '^(TestNamespaceReadiness\|TestBoundedDefaults)$' .` | R1, R2, R4, R5, R6 and R8 pass complete; the zero `OutboundQueueGroups` is 1024; a caller whose `ctx` ended together with the shutdown gets an error matching both |
+| S1a | `go test -race -run '^(TestConnect\|TestConnectTask\|TestConnectLimits\|TestOnDisconnect\|TestDisconnect\|TestOutboundLimits\|TestInboundLimits\|TestHeartbeatWhileBlocked\|TestSessionContext)$' .` | on both transports: middleware and `OnConnect` accept and reject; the packets of 2.3 *Packets before the CONNECT ack* arrive in order or not at all; a budget filled in `OnConnect` does not close the session; the held bytes of four CONNECT tasks stay within one `OutboundQueueBytes`; an overflow is reported once by 16 concurrent senders; a CONNECT packet that is not queued starts no socket; a late `OnDisconnect` is not called; a CONNECT task ended by `Shutdown` sends no CONNECT_ERROR; four blocked middlewares hold their slots after the deadline while heartbeat goes on; each inbound limit ends the session with `parse error`; memory of a stalled peer stays within the budgets |
+| SN | `make conformance` | the Node client passes the listed cases on polling, on websocket and with the upgrade; `conformance-v2` selects on a change of the root package and is part of `ci-ok` |
+| S1b | `go test -race -run '^(TestEventsAndAcks\|TestEmitWithAck\|TestAckLimits\|TestOrdering\|TestHandlerQueue\|TestHandlerContext\|TestRoomsAndBroadcast)$' .` | the four rows of the descriptor table pass in both Go/Node directions, binary acks included; timeout of A, new request B and late ack A leave B pending; IDs continue across namespace reconnects and `ErrAckIDExhausted` is reached from a preset counter; heartbeat goes on while a handler blocks; no handler starts after `Disconnect` returned (1000 sockets); a full handler queue ends only its socket, with its reason; `Args2`, `struct{}`, nested and top-level `Binary` round-trip; a payload mutated after `Emit` does not change the message; a broadcast to N sockets encodes once (benchmark); a socket without events allocates no handler queue |
+| S2 | `go test -race -run '^(TestOnError\|TestPlainAck\|TestAckError)$' .` | every row of the `OnError` table passes with and without an ACK ID, with its record and level; the *Plain acknowledgements* and `AckError` cases pass against Node |
+| S3 | `go test -race -run '^(TestHandshake\|TestSnapshot\|TestData\|TestRooms)$' .` | the accessor, `Data` and count sentences of the acceptance of 2.3 pass; the handshake and its snapshot are equal before and after an upgrade; `FetchSockets` returns `Data` through the memory adapter |
+| S4 | `go test -race -count=1 -json -run '^TestNamespaceReadiness$' .` and `go test -race -run '^(TestShutdown\|TestServerClose\|TestApplicationClose\|TestServerCount)$' .` | R1 to R9 report a pass and no skip; `Socket.Close` drains 100 queued messages to a slow poller and discards them after the ping timeout; a library close discards; after `Server.Close` returned every socket context is done and the adapter was closed after its last `DelAll`; `Shutdown` waits for `OnDisconnect` and `Close` does not |
+| S5 | `make conformance` and `go test -run '^$' -bench '^BenchmarkEventDispatch$' -benchmem -count 10 .` | the pinned suite reports its exact number of passes; the Node client reconnects to the restarted server without application code; the baseline is in `CHANGELOG.md` with host, versions, command and load |
+
+**2D and 2.4, observability.**
+
+| Stage | After | Content | Owned files | POC source | Budget |
+| --- | --- | --- | --- | --- | --- |
+| 2D-E | S0E | instance loggers in Engine.IO: server, sessions, transports, packet codec, `client.Dialer` | `engineio/` | none | 250/500 |
+| 2D-R | S2, S3, S4 | root precedence, `Namespace.Logger`, the logger gate of 2.4 on two servers and two Engine.IO clients | `server.go` (logger only), new `logger_instance_test.go` | the precedence of `NewServer` | 40/350 |
+| 2.4E | 2D-E | the 11 Engine.IO hooks, `ChainHooks`, `LoggingHooks`, the redactor type, `PacketInfo.Preview` | `engineio/`, new `engineio/observe.go`, new `docs/OBSERVABILITY.md` (Engine.IO part) | `engineio/observe.go`, `observe_test.go`, the `Observer` of `session/observer.go`, the upgrade errors of `session.go` | 550/900 |
+| 2.4S | 2D-R, S5, 2.4E | the 16 Socket.IO hooks, `ChainHooks`, `LoggingHooks`, the Socket.IO redactor, disconnect-reason constants, removal of the inline boundary records | `options.go`, new `hooks.go`, the fire points in the root files, `docs/OBSERVABILITY.md` | the hook calls of `session.go`, `socket.go`, `dispatch.go`, `namespace.go` and `Hooks.withDefaults` | 500/1100 |
+| 2.4O-A | 2.4E | module, CI job and classifier entry, traces, metrics, `NewSlogHandler`; tests call the hooks directly | `contrib/otel/`, `Makefile`, `.github/` | `contrib/otel/`, `make contrib`, the `contrib-v2` job and its classifier entry | 450/900 |
+| 2.4O-B | 2.4S, 2.4O-A | the bridge on a live server, overhead benchmarks, `_examples/observability` with collector and `/metrics` | `_examples/observability/`, `contrib/otel/*_test.go`, `docs/OBSERVABILITY.md` | `_examples/observability/` | 200/300 |
+
+| Stage | Command of the DoD | Accepted when |
+| --- | --- | --- |
+| 2D-E | `go test -race -run '^TestInstanceLogger' ./engineio/...` | a rejected handshake, a malformed poll and frame, a failed upgrade and a failed dial reach only the logger of their instance; caller options and transports are unchanged; nil follows a later `slog.SetDefault` |
+| 2D-R | `go test -race -run '^TestInstanceLogger' .` | the logger gate of 2.4 passes, the Socket.IO client cases excepted |
+| 2.4E | `go test -race -run '^(TestHandshakeEndsExactlyOnce\|TestSessionGaugeAcrossUpgrade\|TestChainHooksOrder\|TestNilHooks\|TestPreviewDisabledNoAlloc)$' ./engineio/...` | every Engine.IO row of the lifecycle table has one start and one terminal call on success and on each failure; bytes are counted on both transports, batches included |
+| 2.4S | `go test -race -run '^(TestHooksCoverEveryHookPoint\|TestObservabilityDocLists\|TestMessageQueuedCountsOnce\|TestAdapterSpanLifecycle\|TestEmitWithAckEndsOnDisconnect\|TestSessionContextPropagates)$' .` | the root part of the 2.4 DoD holds; `benchstat` against the S5 baseline shows 0 added allocs/op and at most 2% more time |
+| 2.4O-A | `make contrib` | `TestSpans`, `TestInstruments`, `TestMetricAttributesBounded`, `TestHandshakeParentsUnderMiddlewareSpan` and `TestSlogHandlerAddsTraceID` pass; the root module graph has no `go.opentelemetry.io` |
+| 2.4O-B | `make contrib examples` | the acceptance of 2.4 passes in the browser; `BenchmarkEventDispatchOtel/noop` is within its bound |
+
+**5L-B, Admin UI on one server.** The contracts and names are those 5L-A freezes; where
+they differ from this table, 5L-A wins.
+
+| Stage | After | Content | Owned files | Budget |
+| --- | --- | --- | --- | --- |
+| B1 | 5L-A, 2.4S | core observers: atomic snapshot with watermark, namespace, room and data notifications, opt-in event arguments | new root `observer.go`; `namespace.go`, `socket.go`, `dispatch.go`, `data.go`, `rooms.go` | 450/900 |
+| B2 | 5L-A, 2.4S | command capability `SocketsJoin`, `SocketsLeave`, `DisconnectSockets` of the memory adapter | `adapter.go`, `adapter_memory_test.go`, new root `commands.go` | 200/500 |
+| B3 | 5L-A, S1b, 2.4O-A | admin module: `Instrument`, authentication, session store, read-only mode, `config`, `server_stats`, production mode; module CI | new `contrib/admin/`, `Makefile`, `.github/` | 600/1000 |
+| B4 | B1, B2, B3 | development mode: `all_sockets`, live updates, event arguments with redaction, commands, bounded queues, shutdown | `contrib/admin/` | 600/1200 |
+| B5 | B4, 2.4O-B | `_examples/admin` with the pinned UI, browser tests, `docs/ADMIN_UI.md`, `contrib/admin/README.md`, benchmarks | `_examples/admin/`, `contrib/admin/browsertest/`, `docs/`, `Makefile`, `.github/` | 250/700 |
+
+| Stage | Command of the DoD | Accepted when |
+| --- | --- | --- |
+| B1 | `go test -race -run '^TestObserver' .` | replaying the updates after the watermark over the snapshot gives the final state while sockets connect, join and leave; an unused observer adds no allocation to `BenchmarkEventDispatch` |
+| B2 | `go test -race -run '^(TestMemoryAdapter\|TestCommands)' .` | the local cases of the three commands pass with room union and exclusions; a disconnect with and without transport close reaches `OnDisconnect` once |
+| B3 | `make contrib` | the 5L-A fixtures of `config`, `session` and `server_stats` match; wrong, missing and expired credentials are refused; read-only refuses commands on the server; two servers keep their records apart |
+| B4 | `make contrib` | the 5L-A fixtures of every development event match, binary and dates included; admin traffic is not observed; a stalled admin client is ended, its drops are counted and no application socket waits; no goroutine remains |
+| B5 | `make contrib examples` and the browser job | the DoD and the acceptance of 5L pass on polling, websocket and the upgrade; the example, whose page is JavaScript, needs no Go client; benchmarks of disabled, production and development mode are recorded |
+
 ## Stage 2. Socket.IO protocol v5 over Engine.IO protocol v4 (tag `v2.0.0`)
 
 Protocol deltas are listed in [V2_PROTOCOL.md](V2_PROTOCOL.md#protocol-changes-from-v1-engineio-v4-and-socketio-v5).
 Stage 2 applies to `v2/` (paths relative to that directory). New code for the `Socket` model goes to
 the root files `server.go`, `namespace.go`, `socket.go`, `packet_handlers.go`,
-`event.go`, `options.go`, `errors.go` and `adapter.go`; the client goes to `client/`.
+`event.go`, `options.go`, `errors.go` and `adapter.go`, and to the runtime files that the
+stages above add; the client goes to `client/`.
 
 ### Prepared components
 
@@ -1074,7 +1181,7 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
 
 ### 2.3M Opt-in MessagePack parser
 
-Entry: M3A. Exit: the Acceptance below; [Milestones](#milestones) names the root minor
+Entry: M3 and M3A. Exit: the Acceptance below; [Milestones](#milestones) names the root minor
 that carries it. No gate of M3, 5L-A, 5L-B or M3A waits for it. The default client-server
 format stays JSON text exactly as in Socket.IO protocol v5 over Engine.IO v4. 2.3M adds the
 format of Node's `socket.io-msgpack-parser` 3.0.2 (`notepack.io` 2.2.0; peers `socket.io` and
@@ -1160,8 +1267,8 @@ format of Node's `socket.io-msgpack-parser` 3.0.2 (`notepack.io` 2.2.0; peers `s
   with one fixture per deviation of *Deviations from Node*.
 - **Interop, CI and example.** The Node tests below use the modules that `npm ci` installs in
   `parser/testdata/msgpack`. Without Node or without those modules they skip; under
-  `SOCKETIO_NODE_INTEROP=1` they fail instead. Wave 2M extends the v2 Node CI job that 2.5T
-  creates (that job only): it runs `npm ci` there and the two tests with the switch set. Its
+  `SOCKETIO_NODE_INTEROP=1` they fail instead. Wave 2M extends the CI job
+  `conformance-v2` (that job only): it runs `npm ci` there and the two tests with the switch set. Its
   change-classifier entry selects the job for `parser/testdata/msgpack` and for the changes
   that select the tests of `parser`, `internal/mpack`, `client` or the root package.
   `_examples/admin` gains a `-parser msgpack` flag (`FormatMessagePack` on the server, the
@@ -1303,6 +1410,14 @@ type Hooks struct {
     EventEnd        func(ctx context.Context, e EventInfo, r EventResult)
     Emit            func(ctx context.Context, e EmitInfo)
     MessageQueued   func(ctx context.Context, e EmitInfo)
+*Tests without a Go client.* 2D and 2.4 precede 2.3C. Their peers are the Engine.IO client
+(`engineio/client`) with `parser` packets, as in the runtime tests of S1a, and Node's
+`socket.io-client` 4 where a browser or its reconnection matters; "clients" in the logger
+gate are Engine.IO dialers. 2.3C adds the cases of the Go client to the same tests: its
+logger, its dial failures and its `OnError` levels.
+A handshake that the root refuses with 503 after `Shutdown` began has the hooks and the
+record of every other rejected handshake.
+
     EmitStart       func(ctx context.Context, e EmitInfo) context.Context
     EmitEnd         func(ctx context.Context, e EmitInfo, err error, rtt time.Duration)
     BroadcastStart  func(ctx context.Context, b BroadcastInfo) context.Context
@@ -1497,7 +1612,7 @@ fails if a field name is missing from the doc.
 DoD for 2.4: `TestHooksCoverEveryHookPoint`, `TestChainHooksOrder`, `TestNilHooks`,
 `TestEmitWithAckEndsOnDisconnect`, `TestEmitWithAckTimeout`,
 `TestSessionContextPropagates` and `TestObservabilityDocLists` pass under `-race`;
-`benchstat` of `BenchmarkEventDispatch/no-hooks` between the last 2.3 commit and the
+`benchstat` of `BenchmarkEventDispatch/no-hooks` between the last 2.3S commit and the
 merge of the 2.4 logging implementation shows 0 added allocs/op and at most 2% more time. Use the same
 dedicated host, pinned Go/build settings and GOMAXPROCS, at least ten alternating
 baseline/candidate runs and recorded benchstat confidence intervals. An inconclusive
@@ -1609,7 +1724,8 @@ The PR that creates `docs/MIGRATION.md` adds its row to the documentation table 
 DoD: both official suites (`docs/engine.io-protocol/v4-test-suite` of `socketio/socket.io`,
 `socket.io-protocol/test-suite`) pass in CI against the Go server; a CI Node script with
 real `socket.io-client@4` covers connect, namespace with auth, ack both ways, binary,
-disconnect, reconnect after a server restart through `Shutdown`; parser and payload unit tests cover every
+disconnect, reconnect after a server restart through `Shutdown` (both are the server part of
+2.5T and land with 2.3S, stages SN and S5); parser and payload unit tests cover every
 example in the two specs; `go mod graph` shows no `gorilla/websocket`, and a lint rule
 forbids direct `reflect` imports in production code outside `parser` (test reflection
 is allowed); all stage-2 examples build and run against
@@ -1618,7 +1734,7 @@ recorded; `docs/V2_PROTOCOL.md` lists every unimplemented item; the stage 2.4 Do
 the commit to be tagged. Router integration: the `examples` CI job starts `_examples/default-http`,
 `gin-gonic`, `go-echo`, `iris` and `gf`, and `TestFrameworkSmoke` in `_examples/smoke`
 (own `go.mod`) completes a websocket handshake and an `add user` event answered by `login` through
-each with the Go client; a test in `engineio` with a `ResponseWriter` that hides `http.Hijacker`
+each with the Go client, after 2.3C; a test in `engineio` with a `ResponseWriter` that hides `http.Hijacker`
 gets HTTP 501. Links: `pkg.go.dev/github.com/sshaplygin/go-socket.io/v2` renders the
 module (the tagged version at tag time), and the grep below has no active v2 code/module imports of the old
 path; historical v1 decisions, migration examples and changelog entries are allowed:
@@ -1891,7 +2007,7 @@ Each adapter has its own `go.mod` and CI job and is tagged independently
 (`adapters/redis/v2.0.0`, `adapters/nats/v2.0.0`). The root `go.mod` has no Redis or
 NATS dependency; it does carry `vmihailenco/msgpack/v5` (with its `tagparser/v2`), which
 `adapter/codec` imports since 2.2. Both depend on the root module as a normal versioned dependency and on
-`adapter/codec` for the message format. At tag time (M5 is accepted before it): release root `v2.3.0`, containing
+`adapter/codec` for the message format. At tag time (M5 is accepted before it): release root `v2.2.0`, containing
 `adaptertest` and any shared-codec additions, before tagging adapter modules, and verify
 root and adapter consumers/tests against published versions without local replacements.
 In this stage's tests (`adaptertest` and both backend suites) the adapter's request
@@ -2121,7 +2237,7 @@ replay of missed messages and shared history remain outside this acceptance.
 
 ## Stage 5. Socket.IO Admin UI (required final product stage)
 
-Entry: M3 for 5L, M5 for 5C (see *Split* below). Output: module
+Entry: 2.3S, 2D, 2.4 and the server part of 2.5T for 5L, M5 for 5C (see *Split* below). Output: module
 `github.com/sshaplygin/go-socket.io/v2/contrib/admin/v2` with its own CI/release
 and direct connection from the unchanged official UI. Support hosted and
 self-hosted static UI. Pin an upstream UI release and matching instrumentation
@@ -2212,8 +2328,9 @@ Node is a compatibility-test dependency, not a Go server runtime dependency.
 
 The items above are delivered in two parts with separate gates.
 
-**5L** (entry M3, milestone M3A) runs one Go server with the memory adapter and
-needs neither Stage 3 nor Stage 4b. It implements item 1 except the adapter
+**5L** (entry 2.3S, 2D, 2.4 and the server part of 2.5T, SN and S5; milestone M3A) runs one
+Go server with the memory adapter and needs neither the Go client (2.3C), the migration tool
+(2.5M), Stage 3 nor Stage 4b. It implements item 1 except the adapter
 snapshot capability, cross-node watermarks, peer-loss abort of initial sync, mixed
 Node observation and node failure detection; the local snapshot and its watermark
 use the same synchronization boundary that 5C later exposes through the adapter.
@@ -2222,13 +2339,14 @@ session-store interface; item 3 in full; item 4 for local sockets, with commands
 acting through the memory adapter's implementation of the optional command
 capability; item 5 in full. For item 6, 5L writes `docs/ADMIN_UI.md` (single-server
 behaviour), `contrib/admin/README.md`, the `CLAUDE.md` rows and the README link, and
-adds `_examples/admin` (own module, built and vetted by the v2 `examples` CI job of
-2.5, whose target 5L extends to include it): one server with the memory
+adds `_examples/admin` (own module, built and vetted by the v2 `examples` CI job, whose
+target names the examples that build: 2.4O-B adds `_examples/observability`, 5L this one,
+2.5D the others): one server with the memory
 adapter, a minimal page on `socket.io-client@4` with emit, join-room and leave-room
 controls, and a compose service with the pinned static UI.
 
-5L-A freezes, so that 5C is additive after `contrib/admin/v2.0.0` and root
-`v2.1.0` are tagged:
+5L-A freezes, so that 5C is additive after `contrib/admin/v2.0.0` and the root
+version it needs are tagged:
 
 - the optional command capability (`SocketsJoin`, `SocketsLeave`,
   `DisconnectSockets`): signatures with `context.Context`, deadline handling and
@@ -2264,7 +2382,7 @@ actual UI reconnect. The memory adapter's 2.2 conformance tests gain local
 `SocketsJoin`/`SocketsLeave`/`DisconnectSockets` cases and pass under `-race`; 4A
 moves them into `adaptertest`. Benchmark results for disabled instrumentation,
 production and detailed mode and the tested upstream versions are recorded in the
-M3A release notes; M3 protocol and observability checks remain green.
+M3A release notes; the protocol checks of S5 and the 2.4 DoD remain green.
 
 Acceptance for 5L: owner starts the `_examples/admin` compose stack and opens the
 unchanged Admin UI, both the pinned self-hosted service and the hosted UI. Two tabs
@@ -2642,17 +2760,17 @@ versions and the results.
 | --- | --- | --- |
 | M2 | G2, Engine.IO v4, memory adapter and Socket.IO codec integrated; consumer experiments absorbed into their packages | Reviewed `v2-next` snapshot |
 | M3 | Socket.IO runtime, client, observability, conformance, migration guide and tool | `v2.0.0`, `v2/contrib/otel/v2.0.0`; a `v2/cmd/socketio-migrate` tag (2.5M) |
-| M3A | Admin UI on a single server (5L) | `v2.1.0` with the additive core changes, `contrib/admin/v2.0.0` |
-| M4 | Single-server chat | `v2.2.0` |
-| M5 | Broker adapters and cluster chat, including mixed Go/Node Redis | `v2.3.0`, then Redis/NATS module tags |
-| M6 | Cluster administration (5C) | `v2.4.0` (`adaptertest` and capability additions), then Admin module and adapter minor releases |
+| M3A | Admin UI on a single server (5L); accepted before or after M3 | tagged after M3: `contrib/admin/v2.0.0`, which requires the first root tag with the additive core changes: `v2.0.0` when 5L merged before it, otherwise the next root minor |
+| M4 | Single-server chat | `v2.1.0` |
+| M5 | Broker adapters and cluster chat, including mixed Go/Node Redis | `v2.2.0`, then Redis/NATS module tags |
+| M6 | Cluster administration (5C) | `v2.3.0` (`adaptertest` and capability additions), then Admin module and adapter minor releases |
 | M7 | Comparative benchmarks and reproducible artifacts | Report revision |
 | M8 | Transport seams and WebSocket over HTTP/2 (7.1, 7.2) | next root minor |
 | M9 | WebTransport over HTTP/3 and the transport benchmarks (7.3, 7.4) | `v2/contrib/webtransport/v2.0.0` |
 | M10 | Go client transports and the raw HTTP/2 stream (7.5, 7.6) | next root minor; `contrib/webtransport` minor |
 
 Each milestone takes the next root minor at its tag; the numbers above assume the
-order M3A, M4, M5, M6. 2.3M (wave 2M) is not a milestone and renumbers none: the first root
+order M3 with 5L merged, M4, M5, M6. 2.3M (wave 2M) is not a milestone and renumbers none: the first root
 minor tagged after its join gate carries it and repeats the 2.3M Acceptance command at tag
 time. Acceptance checks run before tagging. Publication checks that require released
 module versions run at tag time. Tags require the owner's explicit instruction;
