@@ -17,6 +17,7 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 	"github.com/sshaplygin/go-socket.io/v2/logger"
 )
 
@@ -191,12 +192,28 @@ func (s *Session) fail(err error) error {
 }
 
 // failWrite observes a non-nil err of a transport write as "transport error", which an
-// expired WriteTimeout of the transport is, and returns it.
+// expired WriteTimeout of the transport is, and returns it. The error of a message that the
+// transport rejects is not observed, because the session goes on.
 func (s *Session) failWrite(err error) error {
-	if err != nil {
+	if err != nil && !s.rejected(err) {
 		s.observe(reasonTransportError, err)
 	}
 	return err
+}
+
+// rejected reports whether err is that of a message that the connection cannot carry. On polling
+// it can also be the failure that closed the connection, such as a malformed POST.
+func (s *Session) rejected(err error) bool {
+	if !errors.Is(err, payload.ErrInvalidPayload) && !errors.Is(err, payload.ErrTooLarge) &&
+		!errors.Is(err, websocket.ErrInvalidPacket) && !errors.Is(err, websocket.ErrTooLarge) &&
+		!errors.Is(err, transport.ErrInvalidFrame) {
+		return false
+	}
+	s.upgradeLocker.RLock()
+	conn := s.conn
+	s.upgradeLocker.RUnlock()
+	c, ok := conn.(upgrader)
+	return !ok || !c.Closed()
 }
 
 // frameReader and frameWriter observe the failures of a frame; io.EOF ends a frame.

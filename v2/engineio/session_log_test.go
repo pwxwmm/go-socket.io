@@ -3,8 +3,10 @@ package engineio_test
 import (
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/internal/logtest"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/session"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
@@ -128,6 +131,34 @@ func TestSessionCloseRecord(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "hi", string(b))
 			require.NoError(t, r.Close())
+			require.NoError(t, conn.Close())
+		}},
+		{"Close after a rejected message", "PW", "forced close", "", func(t *testing.T, f *logFixture) {
+			conn := f.accept(t)
+			go readNumbers(f.cl, make(chan int, 8)) // a polling client polls again once it has read
+			w, err := conn.NextWriter(frame.String)
+			require.NoError(t, err)
+			_, _ = w.Write([]byte{0xff}) // no UTF-8
+			require.Error(t, w.Close())
+			if conn.(*session.Session).Transport() == "polling" {
+				n, err := conn.(engineio.BatchWriter).WriteBatch(func() []payload.Packet {
+					return []payload.Packet{{Type: packet.MESSAGE}, {Type: packet.MESSAGE, Data: []byte{0xff}}}
+				})
+				require.ErrorIs(t, err, payload.ErrInvalidPayload)
+				require.Equal(t, 1, n)
+			}
+			w, err = conn.NextWriter(frame.String) // the session is open
+			require.NoError(t, err)
+			require.NoError(t, w.Close())
+			require.NoError(t, conn.Close())
+		}},
+		{"malformed POST seen by a writer", "P", "transport error", "", func(t *testing.T, f *logFixture) {
+			conn := f.accept(t)
+			resp, err := http.Post(f.url+"/?EIO=4&transport=polling&sid="+conn.ID(), "text/plain; charset=UTF-8", strings.NewReader("9"))
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			_, err = conn.NextWriter(frame.String)
+			require.ErrorIs(t, err, payload.ErrInvalidPayload) // the failure of the session
 			require.NoError(t, conn.Close())
 		}},
 		{"server close before Accept", "P", "server shutting down", "", func(t *testing.T, f *logFixture) {

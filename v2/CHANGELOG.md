@@ -359,6 +359,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- A message that the transport rejects, such as text that is not valid UTF-8, leaves the
+  session open and is no longer the reason in the `engineio: session close` record of a later
+  close.
 - The Go polling client sends `CLOSE` when it closes, after the POST in flight, as the Node
   client does; `Close` waits for both for at most one second. Before, it only aborted its
   requests: a server with no poll waiting kept the session until the ping timeout, and a
