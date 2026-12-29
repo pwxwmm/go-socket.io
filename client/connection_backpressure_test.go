@@ -35,10 +35,12 @@ type fakeConn struct {
 	closeOnce                       sync.Once
 }
 
-func newFakeConn(t *testing.T) *fakeConn {
+// newFakeConn registers no cleanup: the Client that dialed the connection closes it. A
+// cleanup here would run before the Client's own, and the Client would reconnect and call
+// the callbacks of a finished test, which can block it for good.
+func newFakeConn() *fakeConn {
 	f := &fakeConn{reads: make(chan string), out: make(chan string, 256), held: make(chan struct{}, 1)}
 	f.release, f.peerGone, f.closed = make(chan struct{}), make(chan struct{}), make(chan struct{})
-	t.Cleanup(func() { _ = f.Close() })
 	return f
 }
 
@@ -210,7 +212,7 @@ type peer struct {
 }
 
 func newPeer(t *testing.T, side byte, h hooks, nsps ...string) *peer {
-	p := &peer{fc: newFakeConn(t), conns: make(chan Conn, 8), errs: make(chan nsErr, 128), nilErrs: make(chan error, 8), discs: make(chan string, 8), reasons: make(chan string, 8), extra: make(map[string]Conn), nsps: nsps}
+	p := &peer{fc: newFakeConn(), conns: make(chan Conn, 8), errs: make(chan nsErr, 128), nilErrs: make(chan error, 8), discs: make(chan string, 8), reasons: make(chan string, 8), extra: make(map[string]Conn), nsps: nsps}
 	cl, err := newTestManager(t, "http://127.0.0.1/")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = cl.Close() })

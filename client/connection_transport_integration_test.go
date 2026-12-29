@@ -112,7 +112,7 @@ func TestClientWebsocketUpgradePrivate(t *testing.T) {
 func TestClientTimeoutClosesLateConnection(t *testing.T) {
 	cl, err := newTestManager(t, "http://unused/", WithTimeout(20*time.Millisecond))
 	require.NoError(t, err)
-	late := newFakeConn(t)
+	late := newFakeConn()
 	release, entered := make(chan struct{}), make(chan struct{})
 	cl.dial = func(string) (engineclient.Conn, error) { close(entered); <-release; return late, nil }
 	require.ErrorIs(t, cl.Connect(), ErrConnectTimeout)

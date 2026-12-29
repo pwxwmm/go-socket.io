@@ -13,7 +13,7 @@ import (
 func TestClientCloseAfterEmptyQueueObservation(t *testing.T) {
 	for _, packets := range []string{"application", "disconnect", "application and disconnect"} {
 		t.Run(packets, func(t *testing.T) {
-			engine := newFakeConn(t)
+			engine := newFakeConn()
 			c := newConn(engine, newNamespaceRegistry(), connLimits{1, time.Minute}, slog.Default())
 			t.Cleanup(func() { c.stop(); recv(t, engine.closed, "engine cleanup") })
 

@@ -24,7 +24,7 @@ func TestClientCompressBuffered(t *testing.T) {
 	cl, err := newTestManager(t, "http://unused/", WithReconnection(!(true)))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = cl.Close() })
-	fc := newFakeConn(t)
+	fc := newFakeConn()
 	wire := &compressionClientConn{fakeConn: fc, flags: make(chan bool, 16)}
 	cl.dial = func(string) (engineclient.Conn, error) { return wire, nil }
 	ready := make(chan Conn, 1)

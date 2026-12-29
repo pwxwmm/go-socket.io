@@ -27,7 +27,7 @@ func TestClientWorkersWaitForConnectAttempt(t *testing.T) {
 	cl, err := newTestManager(t, "http://unused/", WithReconnectionDelay(time.Nanosecond), WithRandomizationFactor(-1))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = cl.Close() })
-	fc := &instantCloseClientConn{fakeConn: newFakeConn(t), readEntered: make(chan struct{})}
+	fc := &instantCloseClientConn{fakeConn: newFakeConn(), readEntered: make(chan struct{})}
 	dialEntered, dialRelease := make(chan struct{}), make(chan struct{})
 	var dialOnce sync.Once
 	defer dialOnce.Do(func() { close(dialRelease) })

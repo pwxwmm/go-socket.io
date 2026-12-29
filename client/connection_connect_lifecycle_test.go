@@ -19,7 +19,7 @@ func TestClientCloseCancelsPendingConnect(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	defer once.Do(func() { close(release) })
-	late := newFakeConn(t)
+	late := newFakeConn()
 	cl.dial = func(string) (engineclient.Conn, error) { close(entered); <-release; return late, nil }
 	result := make(chan error, 1)
 	go func() { result <- cl.Connect() }()
@@ -36,7 +36,7 @@ func TestClientLastSocketCloseCancelsDial(t *testing.T) {
 		t.Run(timeout.String(), func(t *testing.T) {
 			cl, err := newTestManager(t, "http://unused/", WithTimeout(timeout))
 			require.NoError(t, err)
-			fc := newFakeConn(t)
+			fc := newFakeConn()
 			t.Cleanup(func() { _ = cl.Close() })
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
@@ -66,7 +66,7 @@ func TestClientClosedSocketSurvivesPendingDial(t *testing.T) {
 		t.Run(closedNamespace, func(t *testing.T) {
 			cl, err := newTestManager(t, "http://unused/", WithTimeout(-1))
 			require.NoError(t, err)
-			fc := newFakeConn(t)
+			fc := newFakeConn()
 			t.Cleanup(func() { _ = cl.Close() })
 			sockets := []*Socket{cl.Socket("/"), cl.Socket("/chat"), cl.Socket("/keep")}
 			connected := make(chan string, 8)
@@ -119,7 +119,7 @@ func TestClientConcurrentConnectAndRetry(t *testing.T) {
 	refused := errors.New("dial rejected")
 	cl.dial = func(string) (engineclient.Conn, error) { return nil, refused }
 	require.ErrorIs(t, cl.Connect(), refused)
-	fc := newFakeConn(t)
+	fc := newFakeConn()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	cl.dial = func(string) (engineclient.Conn, error) {
@@ -155,7 +155,7 @@ func TestClientLateConnectHandler(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cl, err := newTestManager(t, "http://unused/")
 			require.NoError(t, err)
-			fc := newFakeConn(t)
+			fc := newFakeConn()
 			cl.dial = func(string) (engineclient.Conn, error) { return fc, nil }
 			cl.OnEvent("barrier", func(Conn) string { return "ready" })
 			errs := make(chan error, 1)
@@ -217,7 +217,7 @@ func TestClientLateConnectReplyAfterClose(t *testing.T) {
 func TestClientRootSocketAddedAfterConnect(t *testing.T) {
 	cl, err := newTestManager(t, "http://unused/chat")
 	require.NoError(t, err)
-	fc := newFakeConn(t)
+	fc := newFakeConn()
 	cl.dial = func(string) (engineclient.Conn, error) { return fc, nil }
 	chatReady := make(chan struct{}, 1)
 	cl.OnConnect(func(Conn) error { chatReady <- struct{}{}; return nil })
@@ -241,7 +241,7 @@ func TestClientConnectAfterTransportFailure(t *testing.T) {
 	old := p.conn()
 	close(p.fc.peerGone)
 	recv(t, old.done, "old connection close")
-	next := newFakeConn(t)
+	next := newFakeConn()
 	p.cl.dial = func(string) (engineclient.Conn, error) { return next, nil }
 	require.NoError(t, p.cl.Connect())
 	closeAtEnd(t, next, p.conn())

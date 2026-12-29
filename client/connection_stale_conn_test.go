@@ -12,7 +12,7 @@ func reconnectPeer(t *testing.T, p *peer) Conn {
 	t.Helper()
 	require.NoError(t, p.cl.Close())
 	recv(t, p.fc.closed, "old engine close")
-	next := newFakeConn(t)
+	next := newFakeConn()
 	p.cl.dial = func(string) (engineclient.Conn, error) { return next, nil }
 	require.NoError(t, p.cl.Connect())
 	closeAtEnd(t, next, p.conn())
@@ -123,7 +123,7 @@ func TestClientStaleConnCannotCancelReplacementDial(t *testing.T) {
 			old := p.nc
 			require.NoError(t, p.cl.Close())
 			recv(t, p.fc.closed, "old engine close")
-			next := newFakeConn(t)
+			next := newFakeConn()
 			entered, release := make(chan struct{}), make(chan struct{})
 			releaseDial := sync.OnceFunc(func() { close(release) })
 			defer releaseDial()

@@ -22,7 +22,7 @@ func TestClientVolatileWritableReentry(t *testing.T) {
 			cl, err := newTestManager(t, "http://unused/", WithReconnection(!(true)))
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = cl.Close() })
-			fc := newFakeConn(t)
+			fc := newFakeConn()
 			timedOut := false
 			wire := &callbackWritableClientConn{fakeConn: fc}
 			wire.check = func() bool {

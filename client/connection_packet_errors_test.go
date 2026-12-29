@@ -112,7 +112,7 @@ func TestClientRegistrationAndDialFailures(t *testing.T) {
 		log := slog.New(slog.NewTextHandler(&records, nil))
 		c, err := newTestManager(t, "http://127.0.0.1/", WithLogger(log))
 		require.NoError(t, err)
-		fc := newFakeConn(t)
+		fc := newFakeConn()
 		c.dial = func(string) (engineclient.Conn, error) { return fc, nil }
 		require.NoError(t, c.Connect())
 		closeAtEnd(t, fc, c.state.conn)
@@ -132,7 +132,7 @@ func TestTypedClientHandlerPanicWithoutOnErrorIsLogged(t *testing.T) {
 	var records bytes.Buffer
 	c, err := newTestManager(t, "http://127.0.0.1/", WithLogger(slog.New(slog.NewJSONHandler(&records, nil))))
 	require.NoError(t, err)
-	fc := newFakeConn(t)
+	fc := newFakeConn()
 	c.dial = func(string) (engineclient.Conn, error) { return fc, nil }
 	require.NoError(t, c.RegisterEvent("fail", event.NewHandler(event.SchemaOf[int](), true, func(context.Context, event.Endpoint, event.Payload) (event.Payload, error) {
 		panic("typed failure")

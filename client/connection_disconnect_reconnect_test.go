@@ -9,7 +9,7 @@ import (
 
 func TestConnectFromServerDisconnectStartsNewLifecycle(t *testing.T) {
 	p := start(t, 'C', hooks{})
-	next := newFakeConn(t)
+	next := newFakeConn()
 	dialed := make(chan struct{}, 1)
 	p.cl.dial = func(string) (engineclient.Conn, error) { dialed <- struct{}{}; return next, nil }
 	result := make(chan error, 1)
