@@ -124,30 +124,6 @@ func TestServerFlushLevels(t *testing.T) {
 		assert.Equal(t, []string{warn, unknown}, levels(rec))
 	})
 
-	// An overlapping poll that arrives after a write timeout ended the payload, and before
-	// a poll reported it, leaves the first report of the timeout at WARN.
-	t.Run("stored failure then overlap", func(t *testing.T) {
-		rec := logtest.NewRecorder()
-		logtest.SetDefault(t, rec)
-		conn := handshakeConn()
-		t.Cleanup(func() { _ = conn.Close() })
-		first := make(chan struct{})
-		go func() { defer close(first); poll(conn, failed) }()
-		w, err := conn.NextWriter(frame.String, packet.MESSAGE) // returns once that poll waits
-		require.NoError(t, err)
-		expired(conn)
-		_, err = conn.NextWriter(frame.String, packet.MESSAGE)
-		require.ErrorContains(t, err, "timeout", "the write timeout ends the payload")
-		poll(conn, refused) // overlaps the first poll and wakes it, which reports the timeout
-		<-first
-		_ = w.Close()
-		poll(conn, refused)
-		assert.Equal(t, []string{warn, warn, unknown}, levels(rec))
-		errs := rec.Find(rejected)
-		assert.Contains(t, errs[0]["err"], "overlap")
-		assert.Contains(t, errs[1]["err"], "timeout")
-	})
-
 	t.Run("read failure then closed", func(t *testing.T) {
 		rec := logtest.NewRecorder()
 		logtest.SetDefault(t, rec)

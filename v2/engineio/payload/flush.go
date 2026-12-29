@@ -3,6 +3,7 @@ package payload
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -143,7 +144,8 @@ func (p *Payload) FlushOut(w io.Writer) error {
 // FlushOutContext writes the queued packets to w as one polling body and returns when
 // the write ended.
 //
-// A FlushOut called while another one waits for packets returns ErrOverlap:
+// A FlushOut called while another one waits for packets returns an error
+// that matches ErrOverlap:
 // one poll waits at a time. The wait ends when the body is handed to w, so a
 // FlushOut called from then on is admitted, although the earlier call has not
 // returned. A peer can have read the whole body, and can send its next poll,
@@ -161,9 +163,14 @@ func (p *Payload) FlushOut(w io.Writer) error {
 // If the deadline set by SetWriteDeadline passes before the body is handed to w, it
 // returns an error that matches os.ErrDeadlineExceeded and writes nothing. The writers
 // it accepted fail with the same error, and as their packets are lost, the payload closes.
-// If ctx is done before the body is handed to w, the poll has lost its peer: the payload
-// fails and closes, and FlushOutContext and the writers it accepted return the failure.
-// If write error while FlushOut, it returns write error and closes the payload.
+// If ctx is cancelled before the body is handed to w, the poll has lost its peer: the
+// payload fails as with Fail, and FlushOutContext and the writers it accepted return that
+// failure, which does not match context.Canceled.
+// If the deadline of ctx passes, or ctx is cancelled during an upgrade (SetUpgrading), while
+// no packet is queued, it flushes out a NOOP message, so that the peer polls again, and
+// returns the result of that write.
+// If write error while FlushOut, it returns write error and closes the payload, unless the
+// body held only NOOPs, whose loss does not matter.
 func (p *Payload) FlushOutContext(ctx context.Context, w io.Writer) error {
 	select {
 	case <-p.close:
@@ -219,30 +226,50 @@ func (p *Payload) FlushOutContext(ctx context.Context, w io.Writer) error {
 		}
 		admitNext()
 		_, err = w.Write(body)
+		if err != nil && noopsOnly(items) {
+			for _, item := range items {
+				item.done <- nil
+			}
+			return newOpError("write", err)
+		}
 		if err != nil {
 			// Not retried: a net.Error, such as an expired deadline, reports Temporary.
-			err = p.Store("write", fmt.Errorf("%w", err))
+			err = p.Store("write", fmt.Errorf("%w", err)) // stored before the writers see it
 		}
 		for _, item := range items {
 			item.done <- err
 		}
 		if err != nil {
-			_ = p.Close() // the batch is lost: wake the writers and the reader with err
+			_ = p.Fail("write", err) // the batch is lost: wake the writers and the reader with err
 		}
 		return err
 	}
 }
 
 // collect waits until packets are queued and every ticket it handed out came back.
-// It reports paused when the payload paused before any packet arrived.
+// It reports paused when the payload paused, or ctx ended without failing the payload, before
+// any packet arrived.
 func (p *Payload) collect(ctx context.Context, f *flush) (paused bool, err error) {
+	done := ctx.Done()
 	for {
-		if ctx.Err() != nil {
-			return false, p.expire(f, errPollCancelled)
+		// A writer can return its ticket after the payload closed: its packet has failed.
+		if p.Closed() {
+			return false, p.load()
 		}
 		p.queue.mu.Lock()
-		queued, open := len(p.queue.items), f.open
+		queued, open, noops := len(p.queue.items), f.open, noopsOnly(p.queue.items)
 		p.queue.mu.Unlock()
+
+		if err := ctx.Err(); err != nil {
+			cancelled := !errors.Is(err, context.DeadlineExceeded)
+			if cancelled && (!p.upgrading.Load() || !noops) {
+				return false, p.expire(f, errPollCancelled)
+			}
+			if queued+open == 0 {
+				return true, nil
+			}
+			done = nil // wait for the writers that hold a ticket
+		}
 
 		after, ok := p.writeTimeout()
 		if !ok {
@@ -254,7 +281,7 @@ func (p *Payload) collect(ctx context.Context, f *flush) (paused bool, err error
 			select {
 			case <-p.close:
 				return false, p.load()
-			case <-ctx.Done():
+			case <-done:
 			case <-after:
 			case <-f.wake:
 			}
@@ -263,7 +290,7 @@ func (p *Payload) collect(ctx context.Context, f *flush) (paused bool, err error
 			select {
 			case <-p.close:
 				return false, p.load()
-			case <-ctx.Done():
+			case <-done:
 			case <-after:
 			case <-p.pauser.PausingTrigger():
 				return true, nil
@@ -280,6 +307,16 @@ func (p *Payload) collect(ctx context.Context, f *flush) (paused bool, err error
 			}
 		}
 	}
+}
+
+// noopsOnly reports whether items holds no packet other than NOOP.
+func noopsOnly(items []*queued) bool {
+	for _, item := range items {
+		if item.pkt.Type != packet.NOOP {
+			return false
+		}
+	}
+	return true
 }
 
 // expire ends the FlushOut of f with cause, a passed write deadline or a cancelled poll,
@@ -300,7 +337,7 @@ func (p *Payload) expire(f *flush, cause error) error {
 		item.done <- err
 	}
 	if lost {
-		_ = p.Close()
+		_ = p.Fail("write", err)
 	}
 	return err
 }

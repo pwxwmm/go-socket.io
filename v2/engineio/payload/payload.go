@@ -21,12 +21,15 @@ const DefaultMaxPayload = 1 << 20
 type Payload struct {
 	close     chan struct{}
 	closeOnce sync.Once
+	discarded atomic.Bool // Close was called: a received body is not read any more
 	err       atomic.Value
 
 	pauser *pauser
 
 	readLimit    int
-	readerChan   chan []Packet
+	readMu       sync.Mutex    // orders the hand-over of a body and the end of the reader
+	readEnded    bool          // guarded by readMu; NextReader has reported the end
+	readerChan   chan []Packet // capacity 1; the body received and not yet taken
 	feeding      int32
 	readError    chan error
 	readDeadline atomic.Value
@@ -38,6 +41,7 @@ type Payload struct {
 	writeDeadline atomic.Value
 	queue         queue
 	waiting       atomic.Int32 // NextWriter calls waiting for a FlushOut
+	upgrading     atomic.Bool  // SetUpgrading
 }
 
 // New returns a new payload. readLimit bounds one body fed in and writeLimit one
@@ -51,7 +55,7 @@ func New(readLimit, writeLimit int) *Payload {
 		close:      make(chan struct{}),
 		pauser:     newPauser(),
 		readLimit:  readLimit,
-		readerChan: make(chan []Packet),
+		readerChan: make(chan []Packet, 1),
 		readError:  make(chan error),
 		writerChan: make(chan *flush),
 	}
@@ -79,6 +83,8 @@ func (p *Payload) SetWriteLimit(n int) {
 // body that is malformed or oversized delivers nothing.
 //
 // If Close called when FeedIn, it returns io.EOF.
+// If the payload fails when FeedIn, a body received in full stays readable: NextReader
+// returns its packets before the failure, and FeedIn returns nil without waiting for them.
 // If have Pause-ed when FeedIn, it returns ErrPaused.
 // If NextReader has timeout, it returns ErrTimeout.
 // If the body exceeds the read limit, it returns an error wrapping ErrTooLarge;
@@ -108,33 +114,24 @@ func (p *Payload) FeedIn(r io.Reader) error {
 		if errors.Is(err, ErrTooLarge) {
 			return newOpError("read", err)
 		}
-		err = p.Store("read", err)
-		_ = p.Close() // wakes NextReader, which returns the stored error
-		return err
+		return p.Fail("read", err) // wakes NextReader, which returns the stored error
 	}
+
+	p.readMu.Lock()
+	if p.discarded.Load() || p.readEnded {
+		p.readMu.Unlock()
+		return p.load()
+	}
+	p.readerChan <- packets // never blocks: the previous FeedIn left it empty
+	p.readMu.Unlock()
 
 	for {
 		after, ok := p.readTimeout()
 		if !ok {
-			return p.Store("read", errTimeout)
-		}
-
-		select {
-		case <-p.close:
-			return p.load()
-
-		case <-after:
-			// it may changed during wait, need check again
-			continue
-
-		case p.readerChan <- packets:
-		}
-		break
-	}
-
-	for {
-		after, ok := p.readTimeout()
-		if !ok {
+			select {
+			case <-p.readerChan: // not taken: it is not delivered later
+			default:
+			}
 			return p.Store("read", errTimeout)
 		}
 
@@ -144,7 +141,16 @@ func (p *Payload) FeedIn(r io.Reader) error {
 			continue
 
 		case err := <-p.readError:
+			if err == nil {
+				return nil
+			}
 			return p.Store("read", err)
+
+		case <-p.close:
+			if p.discarded.Load() {
+				return p.load()
+			}
+			return nil
 		}
 	}
 }
@@ -218,16 +224,40 @@ func (p *Payload) Resume() {
 	p.pauser.Resume()
 }
 
-// Close closes the payload.
+// Close closes the payload. The packets of a body that NextReader has not started to
+// return are dropped.
 // It can call in multi-goroutine.
 func (p *Payload) Close() error {
-	p.closeOnce.Do(func() {
-		close(p.close)
-	})
+	p.discarded.Store(true)
+	p.end()
 	return nil
 }
 
-// Closed reports whether Close has been called or a failure has closed the payload.
+// Fail stores err as Store does, closes the payload and returns the stored failure. The
+// writers and FlushOut fail at once; NextReader first returns the packets of a body that
+// was received in full.
+// It can call in multi-goroutine.
+func (p *Payload) Fail(op string, err error) error {
+	err = p.Store(op, err)
+	p.end()
+	return err
+}
+
+func (p *Payload) end() {
+	p.closeOnce.Do(func() {
+		close(p.close)
+	})
+}
+
+// SetUpgrading tells the payload that its session is moving to another transport. While it
+// is, a cancelled FlushOut that holds no message only ends, as when the deadline of its
+// context passes: the peer may drop its poll as soon as it stops polling, and the server can
+// learn of that before it reads UPGRADE from the other connection.
+func (p *Payload) SetUpgrading(on bool) {
+	p.upgrading.Store(on)
+}
+
+// Closed reports whether Close or Fail has been called or a failure has closed the payload.
 func (p *Payload) Closed() bool {
 	select {
 	case <-p.close:
@@ -277,11 +307,28 @@ func (p *Payload) writeTimeout() (<-chan time.Time, bool) {
 	return time.After(wait), true
 }
 
+// received returns the packets of a body that waits to be read, or the failure of a closed
+// payload without one, or neither.
+func (p *Payload) received() ([]Packet, error) {
+	p.readMu.Lock()
+	defer p.readMu.Unlock()
+	if !p.Closed() {
+		return nil, nil
+	}
+	if !p.discarded.Load() {
+		select {
+		case packets := <-p.readerChan:
+			return packets, nil
+		default:
+		}
+	}
+	p.readEnded = true
+	return nil, p.load()
+}
+
 func (p *Payload) getReader() ([]Packet, error) {
-	select {
-	case <-p.close:
-		return nil, p.load()
-	default:
+	if packets, err := p.received(); packets != nil || err != nil {
+		return packets, err
 	}
 
 	if ok := p.pauser.Working(); !ok {
@@ -296,7 +343,7 @@ func (p *Payload) getReader() ([]Packet, error) {
 		}
 		select {
 		case <-p.close:
-			return nil, p.load()
+			return p.received()
 		case <-p.pauser.PausedTrigger():
 			return nil, newOpError("payload", errPaused)
 		case <-after:
@@ -308,10 +355,14 @@ func (p *Payload) getReader() ([]Packet, error) {
 }
 
 func (p *Payload) putReader(err error) error {
-	select {
-	case <-p.close:
-		return p.load()
-	default:
+	closed := func() error {
+		if p.discarded.Load() {
+			return p.load()
+		}
+		return nil // the body was read; the next getReader returns the failure
+	}
+	if p.Closed() {
+		return closed()
 	}
 	for {
 		after, ok := p.readTimeout()
@@ -320,7 +371,7 @@ func (p *Payload) putReader(err error) error {
 		}
 		select {
 		case <-p.close:
-			return p.load()
+			return closed()
 		case <-after:
 			continue
 		case p.readError <- err:

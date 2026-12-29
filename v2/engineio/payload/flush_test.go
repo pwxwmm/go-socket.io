@@ -435,3 +435,110 @@ func TestFlushOutContextCancelled(t *testing.T) {
 		assert.Empty(t, body.String())
 	}
 }
+
+// TestFlushOutContextDeadline: a context whose deadline passes while no packet waits ends the
+// FlushOut with a NOOP, and the payload goes on.
+func TestFlushOutContextDeadline(t *testing.T) {
+	p := New(0, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+	var body bytes.Buffer
+	require.NoError(t, p.FlushOutContext(ctx, &body))
+	assert.Equal(t, "6", body.String())
+
+	res := writeAsync(p, frame.String, "a")
+	body.Reset()
+	require.NoError(t, p.FlushOut(&body))
+	require.NoError(t, result(t, res))
+	assert.Equal(t, "4a", body.String())
+}
+
+// TestEndKeepsReceivedBody: a body received in full before the payload fails is read before
+// the failure, and its FeedIn returns nil without waiting for the reader. Close drops a body
+// that the reader has not started, and FeedIn returns io.EOF.
+func TestEndKeepsReceivedBody(t *testing.T) {
+	failure := errors.New("poll lost")
+	for _, started := range []bool{false, true} { // whether the first packet is being read
+		for _, fail := range []bool{true, false} {
+			p := New(0, 0)
+			fed := make(chan error, 1)
+			go func() { fed <- p.FeedIn(strings.NewReader("4a\x1e4b")) }()
+			var got []string
+			next := func() error {
+				_, _, r, err := p.NextReader()
+				if err != nil {
+					return err
+				}
+				data, err := io.ReadAll(r)
+				require.NoError(t, err)
+				got = append(got, string(data))
+				return r.Close()
+			}
+			if started {
+				require.NoError(t, next())
+			} else {
+				require.Eventually(t, func() bool { return len(p.readerChan) == 1 }, 5*time.Second, time.Millisecond)
+			}
+
+			if !fail {
+				require.NoError(t, p.Close())
+				require.ErrorIs(t, result(t, fed), io.EOF)
+				if !started {
+					require.ErrorIs(t, next(), io.EOF)
+				}
+				continue
+			}
+			require.ErrorIs(t, p.Fail("write", failure), failure)
+			require.NoError(t, result(t, fed))
+			for len(got) < 2 {
+				require.NoError(t, next())
+			}
+			assert.Equal(t, []string{"a", "b"}, got)
+			require.ErrorIs(t, next(), failure)
+			require.ErrorIs(t, p.FeedIn(strings.NewReader("4c")), failure)
+		}
+	}
+}
+
+// TestCollectClosed: a payload that closed while a writer held a ticket sends nothing more,
+// also when the packet was queued before the FlushOut noticed the close.
+func TestCollectClosed(t *testing.T) {
+	p := New(0, 0)
+	p.queue.items = []*queued{{pkt: Packet{Type: packet.MESSAGE}, done: make(chan error, 1)}}
+	require.NoError(t, p.Close())
+	_, err := p.collect(context.Background(), &flush{wake: make(chan struct{}, 1)})
+	require.ErrorIs(t, err, io.EOF)
+}
+
+// TestFlushOutContextCancelledUpgrading: during an upgrade a cancelled poll ends without
+// failing the payload, unless it holds a message.
+func TestFlushOutContextCancelledUpgrading(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		pt     packet.Type
+		held   bool
+		failed bool
+	}{
+		{"idle", 0, false, false},
+		{"NOOP", packet.NOOP, true, false},
+		{"message", packet.MESSAGE, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := New(0, 0)
+			p.SetUpgrading(true)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			flushed := make(chan error, 1)
+			go func() { flushed <- p.FlushOutContext(ctx, failingWriter{errors.New("broken pipe")}) }()
+			if tc.held {
+				w, err := p.NextWriter(frame.String, tc.pt)
+				require.NoError(t, err)
+				cancel()
+				assert.Equal(t, tc.failed, w.Close() != nil)
+			}
+			cancel()
+			require.Error(t, result(t, flushed), "the peer has gone")
+			assert.Equal(t, tc.failed, p.Closed())
+		})
+	}
+}

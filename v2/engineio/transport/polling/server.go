@@ -62,8 +62,8 @@ func newServerConn(t *Transport, r *http.Request) *serverConn {
 	}
 }
 
-// Close closes the payload and records that the connection was closed, which
-// lowers the log level of the polls that fail afterwards.
+// Close closes the payload and records that the connection was closed, which lowers the
+// log level of a waiting poll that fails because its write deadline has passed.
 func (c *serverConn) Close() error {
 	c.closed.Store(true)
 	return c.Payload.Close()
@@ -262,7 +262,8 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // servePoll answers a poll with the packets of the session. A poll that waits when the
 // session ends is answered with a last packet: NOOP when the client sent CLOSE, CLOSE
-// otherwise. An overlapping poll and a poll whose client has gone end the session.
+// otherwise; a client that has gone does not receive it. An overlapping poll and a cancelled
+// poll end the session.
 func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 
@@ -278,12 +279,8 @@ func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request) {
 
 	case errors.Is(err, payload.ErrOverlap):
 		c.rejected(r, "flush", slog.LevelWarn, err)
-		_ = c.Payload.Store("write", errPollOverlap)
-		_ = c.Payload.Close()
+		_ = c.Payload.Fail("write", errPollOverlap)
 		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
-
-	case r.Context().Err() != nil:
-		logger.Log.Debug("engineio: poll cancelled", "err", err)
 
 	case c.Payload.Closed() && !c.writeExpired():
 		last := packet.CLOSE
@@ -295,7 +292,7 @@ func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request) {
 		}
 
 	default:
-		c.rejected(r, "flush", c.flushLevel(err), err)
+		c.rejected(r, "flush", c.flushLevel(), err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }
@@ -306,23 +303,11 @@ func (c *serverConn) writeExpired() bool {
 	return n != 0 && n <= time.Now().UnixNano()
 }
 
-// flushLevel is the level at which a poll that failed with err is logged: DEBUG when
-// the connection was closed or an earlier poll already reported the failure that
-// ended the payload, WARN for the first report of that failure and for a failure of
-// this poll only, such as an overlapping poll.
-func (c *serverConn) flushLevel(err error) slog.Level {
-	// A payload ends with io.EOF only through Close, which sets closed first.
-	if c.closed.Load() {
-		return slog.LevelDebug
-	}
-	// Store with a nil error stores nothing: it returns the failure that ended the
-	// payload, or nil.
-	ended := c.Payload.Store("", nil)
-	if ended == nil || !errors.Is(err, ended) {
-		return slog.LevelWarn // this poll failed alone
-	}
-	if c.reported.CompareAndSwap(false, true) {
-		return slog.LevelWarn // the first report of the failure that ended the payload
+// flushLevel is the level at which a poll whose write deadline has passed is logged: WARN
+// for the first one, DEBUG when an earlier poll has reported it or the connection was closed.
+func (c *serverConn) flushLevel() slog.Level {
+	if !c.closed.Load() && c.reported.CompareAndSwap(false, true) {
+		return slog.LevelWarn
 	}
 	return slog.LevelDebug
 }

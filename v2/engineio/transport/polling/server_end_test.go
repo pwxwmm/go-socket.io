@@ -34,13 +34,13 @@ func TestServerWaitingPollAtEnd(t *testing.T) {
 		return w
 	}
 	for _, tc := range []struct {
-		name, last string
-		end        func(t *testing.T, conn *serverConn)
+		name, last, failure string // the last packet and the error of the accepted writer
+		end                 func(t *testing.T, conn *serverConn)
 	}{
-		{"closed by the server", "1", func(t *testing.T, conn *serverConn) {
+		{"closed by the server", "1", "EOF", func(t *testing.T, conn *serverConn) {
 			require.NoError(t, conn.Close())
 		}},
-		{"closed by the client", "6", func(t *testing.T, conn *serverConn) {
+		{"closed by the client", "6", "EOF", func(t *testing.T, conn *serverConn) {
 			read := make(chan error, 1)
 			go func() { // the session closes the connection when it reads CLOSE
 				_, pt, r, err := conn.NextReader()
@@ -53,15 +53,21 @@ func TestServerWaitingPollAtEnd(t *testing.T) {
 			}()
 			w := post(conn, "1")
 			assert.Equal(t, http.StatusOK, w.Code, w.Body)
-			require.NoError(t, <-read)
+			select {
+			case err := <-read:
+				require.NoError(t, err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("CLOSE was not read")
+			}
 		}},
-		{"malformed POST", "1", func(t *testing.T, conn *serverConn) {
+		{"malformed POST", "1", "read: ", func(t *testing.T, conn *serverConn) {
 			assert.Equal(t, http.StatusBadRequest, post(conn, "abc").Code)
 		}},
-		{"overlapping poll", "1", func(t *testing.T, conn *serverConn) {
+		{"overlapping poll", "1", "overlap from client", func(t *testing.T, conn *serverConn) {
 			w := get(conn)
 			assert.Equal(t, http.StatusBadRequest, w.Code)
 			assert.JSONEq(t, `{"code":3,"message":"Bad request"}`, w.Body.String())
+			require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
 			_, _, _, err := conn.NextReader()
 			require.ErrorContains(t, err, "overlap from client", "the session ends")
 		}},
@@ -75,7 +81,6 @@ func TestServerWaitingPollAtEnd(t *testing.T) {
 			require.NoError(t, err)
 
 			tc.end(t, conn)
-			require.Error(t, w.Close(), "the packet is not sent")
 			select {
 			case w := <-waiting:
 				assert.Equal(t, http.StatusOK, w.Code)
@@ -83,6 +88,7 @@ func TestServerWaitingPollAtEnd(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("the waiting poll was not answered")
 			}
+			require.ErrorContains(t, w.Close(), tc.failure, "the packet is not sent")
 			for _, w := range []*httptest.ResponseRecorder{get(conn), post(conn, "4a")} {
 				assert.Equal(t, http.StatusBadRequest, w.Code)
 				assert.JSONEq(t, unknownSID, w.Body.String())
@@ -96,9 +102,9 @@ func TestServerWaitingPollAtEnd(t *testing.T) {
 // every later poll was refused as overlapping.
 func TestServerCancelledPoll(t *testing.T) {
 	conn := handshakeConn()
-	t.Cleanup(func() { _ = conn.Close() })
 	srv := httptest.NewServer(conn)
 	t.Cleanup(srv.Close)
+	t.Cleanup(func() { _ = conn.Close() }) // first: srv.Close waits for a poll it holds
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
