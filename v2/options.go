@@ -14,23 +14,31 @@ import (
 // default noted on the field, never "unlimited"; a negative value is rejected by
 // Normalize. Logger, Hooks and Adapter keep their zero value (nil) as "not set": a
 // nil Logger is resolved by the instance logger policy of roadmap 2.4, nil Hooks
-// means no observer and a nil Adapter selects the in-memory adapter once 2.2 lands.
+// means no observer.
+//
+// A nil Adapter selects the in-memory adapter, which reaches the sockets of this server
+// only. Server.Namespace calls the factory for each namespace it creates, and the server
+// closes the adapter that the factory returned without an error (AdapterFactory).
+//
+// OutboundQueueGroups bounds what a session has queued and not yet written. Over polling
+// everything emitted within one poll round trip has to fit, or the session is closed; the
+// memory bound is OutboundQueueBytes.
 type Options struct {
 	Logger                *slog.Logger
 	Engine                engineio.Options
 	Hooks                 *Hooks
-	Adapter               AdapterFactory
-	AckTimeout            time.Duration // default 30 s; an earlier caller deadline wins.
-	OutboundQueueGroups   int           // default 64 complete message groups, across all namespaces of a session.
-	OutboundQueueBytes    int           // default 8 MiB including attachments, across a session.
-	HandlerQueueEvents    int           // default 64 events per namespace socket.
-	HandlerQueueBytes     int           // default 8 MiB per namespace socket including attachments.
-	MaxPendingAcks        int           // default 128 per namespace socket.
-	MaxAttachments        int           // default 64 per reconstructed event.
-	MaxEventBytes         int           // default 1 MiB per reconstructed event including attachments.
-	AttachmentTimeout     time.Duration // default 10 s to assemble a binary event.
-	MaxConcurrentConnects int           // default 4 namespace CONNECT/auth tasks per Engine.IO session, no waiting queue.
-	ConnectTimeout        time.Duration // default 10 s per CONNECT/auth task; its slot is held until middleware returns.
+	Adapter               AdapterFactory // default the in-memory adapter.
+	AckTimeout            time.Duration  // default 30 s; an earlier caller deadline wins.
+	OutboundQueueGroups   int            // default 1024 complete message groups, across all namespaces of a session.
+	OutboundQueueBytes    int            // default 8 MiB including attachments, across a session.
+	HandlerQueueEvents    int            // default 64 events per namespace socket.
+	HandlerQueueBytes     int            // default 8 MiB per namespace socket including attachments.
+	MaxPendingAcks        int            // default 128 per namespace socket.
+	MaxAttachments        int            // default 64 per reconstructed event.
+	MaxEventBytes         int            // default 1 MiB per reconstructed event including attachments.
+	AttachmentTimeout     time.Duration  // default 10 s to assemble a binary event.
+	MaxConcurrentConnects int            // default 4 namespace CONNECT/auth tasks per Engine.IO session, no waiting queue.
+	ConnectTimeout        time.Duration  // default 10 s per CONNECT/auth task; its slot is held until middleware returns.
 }
 
 // Normalize returns a copy of o with the defaults applied. It validates Engine and
@@ -47,7 +55,7 @@ func (o Options) Normalize() (Options, error) {
 		value    *int
 		fallback int
 	}{
-		{"OutboundQueueGroups", &o.OutboundQueueGroups, 64},
+		{"OutboundQueueGroups", &o.OutboundQueueGroups, 1024},
 		{"OutboundQueueBytes", &o.OutboundQueueBytes, 8 << 20},
 		{"HandlerQueueEvents", &o.HandlerQueueEvents, 64},
 		{"HandlerQueueBytes", &o.HandlerQueueBytes, 8 << 20},
