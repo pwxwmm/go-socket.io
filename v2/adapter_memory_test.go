@@ -446,54 +446,142 @@ func (l socketLocks) Snapshot(sid SocketID) (RemoteSocket, bool) {
 	return RemoteSocket{ID: sid}, true
 }
 
-// TestMemoryAdapterLockOrder changes and reads the membership of sockets under their locks,
-// as the server does, together with broadcasts and queries, which take the same locks through
-// LocalSockets: an adapter that held its own lock there would deadlock.
-func TestMemoryAdapterLockOrder(t *testing.T) {
-	const rounds = 500
-	ids := []SocketID{"a", "b"}
-	locks := socketLocks{}
-	for _, id := range ids {
-		locks[id] = &sync.Mutex{}
-	}
-	a := newMemoryAdapter(locks)
-	ctx := context.Background()
-	readers := []func() error{
-		func() error { _, err := a.Broadcast(ctx, testPacket, BroadcastOptions{}); return err },
-		func() error { _, err := a.Sockets(ctx, []Room{"red"}); return err },
-		func() error { _, err := a.FetchSockets(ctx, BroadcastOptions{}); return err },
-	}
-	var wg sync.WaitGroup
-	for _, id := range ids {
-		wg.Go(func() {
-			for range rounds {
-				locks[id].Lock()
-				a.AddAll(id, []Room{id, "red"})
-				a.Del(id, "red")
-				if rooms := a.SocketRooms(id); !slices.Equal(rooms, []Room{id}) {
-					t.Errorf("%s is in rooms %v", id, rooms)
-				}
-				a.DelAll(id)
-				a.AddAll(id, []Room{id, "red"})
-				locks[id].Unlock()
-			}
-		})
-	}
-	for _, read := range readers {
-		wg.Go(func() {
-			for range rounds {
-				if err := read(); err != nil {
-					t.Error(err)
-				}
-			}
-		})
-	}
+// membershipLocal is a LocalSockets whose calls complete only when another goroutine can
+// change and read the membership meanwhile.
+type membershipLocal struct {
+	a     *memoryAdapter
+	calls int
+	stuck bool
+}
+
+func (l *membershipLocal) use() {
+	l.calls++
 	done := make(chan struct{})
-	go func() { wg.Wait(); close(done) }()
+	go func() {
+		defer close(done)
+		l.a.AddAll("other", []Room{"other", "blue"})
+		_ = l.a.SocketRooms("other")
+		l.a.Del("other", "blue")
+		l.a.DelAll("other")
+	}()
 	select {
 	case <-done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("deadlock between a socket lock and a lock of the adapter")
+	case <-time.After(5 * time.Second):
+		l.stuck = true
+	}
+}
+
+func (l *membershipLocal) Deliver(context.Context, SocketID, parser.Packet) error {
+	l.use()
+	return nil
+}
+
+func (l *membershipLocal) Snapshot(sid SocketID) (RemoteSocket, bool) {
+	l.use()
+	return RemoteSocket{ID: sid}, true
+}
+
+// TestMemoryAdapterLockOrder requires that Broadcast, Sockets and FetchSockets hold no lock
+// of the adapter while they call LocalSockets. The first three subtests change the
+// membership from inside each call, so they do not depend on the schedule. The last one runs
+// everything together with a lock per socket, as the server does: under -race it checks the
+// data, and it reports a deadlock only when the schedule leads to one. Both parts also run
+// on a closed adapter, whose methods still return.
+func TestMemoryAdapterLockOrder(t *testing.T) {
+	ctx := context.Background()
+	calls := []struct {
+		name string
+		do   func(a *memoryAdapter) error
+	}{
+		{"Broadcast", func(a *memoryAdapter) error {
+			_, err := a.Broadcast(ctx, testPacket, BroadcastOptions{})
+			return err
+		}},
+		{"Sockets", func(a *memoryAdapter) error { _, err := a.Sockets(ctx, []Room{"red"}); return err }},
+		{"FetchSockets", func(a *memoryAdapter) error { _, err := a.FetchSockets(ctx, BroadcastOptions{}); return err }},
+	}
+	for _, closed := range []bool{false, true} {
+		for _, c := range calls {
+			t.Run(fmt.Sprintf("%s/closed=%v", c.name, closed), func(t *testing.T) {
+				local := &membershipLocal{}
+				a := newMemoryAdapter(local)
+				local.a = a
+				a.AddAll("a", []Room{"a", "red"})
+				if closed {
+					_ = a.Close()
+				}
+				if err := c.do(a); err != nil {
+					t.Fatal(err)
+				}
+				if local.calls != 1 || local.stuck {
+					t.Fatalf("%d LocalSockets calls, membership blocked: %v; want 1 call that blocks nothing", local.calls, local.stuck)
+				}
+			})
+		}
+		t.Run(fmt.Sprintf("together/closed=%v", closed), func(t *testing.T) {
+			const rounds = 500
+			ids := []SocketID{"a", "b"}
+			locks := socketLocks{}
+			for _, id := range ids {
+				locks[id] = &sync.Mutex{}
+			}
+			a := newMemoryAdapter(locks)
+			if closed {
+				_ = a.Close()
+			}
+			var wg sync.WaitGroup
+			for _, id := range ids {
+				wg.Go(func() {
+					for range rounds {
+						locks[id].Lock()
+						a.AddAll(id, []Room{id, "red"})
+						a.Del(id, "red")
+						if rooms := a.SocketRooms(id); !slices.Equal(rooms, []Room{id}) {
+							t.Errorf("%s is in rooms %v", id, rooms)
+						}
+						a.DelAll(id)
+						a.AddAll(id, []Room{id, "red"})
+						locks[id].Unlock()
+					}
+				})
+			}
+			for _, c := range calls {
+				wg.Go(func() {
+					for range rounds {
+						if err := c.do(a); err != nil {
+							t.Error(err)
+						}
+					}
+				})
+			}
+			done := make(chan struct{})
+			go func() { wg.Wait(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(30 * time.Second):
+				t.Fatal("deadlock between a socket lock and a lock of the adapter")
+			}
+		})
+	}
+}
+
+// TestMemoryAdapterIsDefault checks that a nil Options.Adapter selects the memory adapter
+// over the sockets of the namespace.
+func TestMemoryAdapterIsDefault(t *testing.T) {
+	srv, err := NewServer(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := srv.Namespace(context.Background(), "/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, ok := n.adapter.(*memoryAdapter)
+	if !ok || a.local == nil || a.local != n.LocalSockets() {
+		t.Fatalf("adapter %#v, want a memory adapter over %#v", n.adapter, n.LocalSockets())
+	}
+	if err := srv.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }
 

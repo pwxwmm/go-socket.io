@@ -21,17 +21,22 @@ import (
 const (
 	atOnce   = 100 * time.Millisecond // the bound of ROADMAP 2.2 for "at once"
 	settling = 100 * time.Millisecond // the delay of the settled reading of ROADMAP 2.3
+	stuck    = 10 * time.Second       // real time after which a test reports a deadlock
 )
 
-// fakeAdapter counts its Close calls. The other methods of the embedded nil Adapter panic:
-// a server without sockets calls none.
+// fakeAdapter counts its Close calls once closing has returned. The other methods of the
+// embedded nil Adapter panic: a server without sockets calls none.
 type fakeAdapter struct {
 	sio.Adapter
 	closes   atomic.Int32
+	closing  func() // nil does nothing
 	closeErr error
 }
 
 func (a *fakeAdapter) Close() error {
+	if a.closing != nil {
+		a.closing()
+	}
 	a.closes.Add(1)
 	return a.closeErr
 }
@@ -40,7 +45,8 @@ func (a *fakeAdapter) Close() error {
 // new fakeAdapter.
 type fakeFactory struct {
 	hold     func(ctx context.Context, call int) error
-	closeErr error
+	closing  func() // of the adapters
+	closeErr error  // of the adapters
 
 	calls    atomic.Int32
 	contexts chan context.Context // one per call, sent before hold
@@ -64,7 +70,7 @@ func (f *fakeFactory) build(ctx context.Context, _ *sio.Namespace) (sio.Adapter,
 	if err != nil {
 		return nil, err
 	}
-	a := &fakeAdapter{closeErr: f.closeErr}
+	a := &fakeAdapter{closing: f.closing, closeErr: f.closeErr}
 	f.made = append(f.made, a)
 	return a, nil
 }
@@ -104,6 +110,9 @@ func (f *fakeFactory) settled(t *testing.T, ended time.Time, adapters int) {
 }
 
 func immediate(context.Context, int) error { return nil }
+
+// takesTime makes a Close that a caller does not wait for visible in the counts.
+func takesTime() { time.Sleep(time.Millisecond) }
 
 func newServer(t *testing.T, f *fakeFactory) *sio.Server {
 	t.Helper()
@@ -157,6 +166,7 @@ func TestNamespaceReadiness(t *testing.T) {
 					}
 					return nil
 				})
+				f.closing = takesTime
 				srv := newServer(t, f)
 				c := call(bg, srv, "/a")
 				<-f.contexts
@@ -190,6 +200,7 @@ func TestNamespaceReadiness(t *testing.T) {
 						time.Sleep(300 * time.Millisecond)
 						return nil
 					})
+					f.closing = takesTime
 					srv := newServer(t, f)
 					ctx, cancel := context.WithCancel(bg)
 					defer cancel()
@@ -268,6 +279,33 @@ func TestNamespaceReadiness(t *testing.T) {
 		require.EqualValues(t, 2, f.calls.Load())
 		require.NoError(t, srv.Close())
 		f.settled(t, time.Now(), 1)
+	})
+
+	// Step (3) for a creation that fails: every call that waits for it gets its error.
+	run(t, "FailureReachesEveryCaller", func(t *testing.T) {
+		boom := errors.New("boom")
+		f := newFakeFactory(func(_ context.Context, call int) error {
+			if call == 1 {
+				return nil
+			}
+			time.Sleep(time.Second)
+			return boom
+		})
+		srv := newServer(t, f)
+		other, err := srv.Namespace(bg, "/other")
+		require.NoError(t, err)
+		callers := []<-chan outcome{call(bg, srv, "/x"), call(bg, srv, "/x"), call(bg, srv, "/x")}
+		for _, c := range callers {
+			got := <-c
+			require.Nil(t, got.nsp)
+			require.ErrorIs(t, got.err, boom)
+			require.ErrorContains(t, got.err, `"/x"`)
+		}
+		require.EqualValues(t, 2, f.calls.Load())
+		same, err := srv.Namespace(bg, "/other")
+		require.NoError(t, err)
+		require.Same(t, other, same, "the failure of a creation reached another namespace")
+		require.EqualValues(t, 2, f.calls.Load())
 	})
 
 	// A factory that calls runtime.Goexit, as t.FailNow does, does not return.
@@ -402,6 +440,72 @@ func TestNamespaceReadiness(t *testing.T) {
 		f.settled(t, time.Now(), 1)
 	})
 
+	run(t, "Names", func(t *testing.T) {
+		f := newFakeFactory(immediate)
+		srv := newServer(t, f)
+		for _, names := range [][]string{{"/", ""}, {"/a", "a"}, {"//a"}, {"/a/", "a/"}} {
+			want, err := srv.Namespace(bg, names[0])
+			require.NoError(t, err)
+			require.Equal(t, names[0], want.Name())
+			for _, name := range names[1:] {
+				got, err := srv.Namespace(bg, name)
+				require.NoError(t, err)
+				require.Same(t, want, got, name)
+			}
+		}
+		require.EqualValues(t, 4, f.calls.Load())
+	})
+
+	run(t, "NilAndZeroServer", func(t *testing.T) {
+		for _, srv := range []*sio.Server{nil, {}} {
+			_, err := srv.Namespace(bg, "/")
+			require.ErrorIs(t, err, sio.ErrNamespaceClosed)
+			require.NoError(t, srv.Shutdown(bg))
+			require.NoError(t, srv.Close())
+		}
+	})
+
+	// Shutdown gives up waiting for the factory of one namespace, and still ends the server
+	// and closes the adapter of the other one.
+	for _, timeout := range []time.Duration{20 * time.Millisecond, 0} {
+		run(t, fmt.Sprintf("ShutdownGivesUp/%v", timeout), func(t *testing.T) {
+			boom := errors.New("boom")
+			f := newFakeFactory(func(_ context.Context, call int) error {
+				if call == 2 {
+					time.Sleep(time.Second)
+				}
+				return nil
+			})
+			f.closing, f.closeErr = takesTime, boom
+			srv := newServer(t, f)
+			_, err := srv.Namespace(bg, "/registered")
+			require.NoError(t, err)
+			held := call(bg, srv, "/held")
+			synctest.Wait()
+
+			ctx, stop := context.WithTimeout(bg, timeout)
+			defer stop()
+			began := time.Now()
+			err = srv.Shutdown(ctx)
+			require.Less(t, time.Since(began), timeout+atOnce)
+			require.Equal(t, []int32{1}, f.closes())
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.ErrorIs(t, err, boom)
+			require.ErrorContains(t, err, `"/registered"`)
+			for _, name := range []string{"/registered", "/held", "/new"} {
+				_, err = srv.Namespace(ctx, name)
+				require.ErrorIs(t, err, sio.ErrNamespaceClosed)
+			}
+			require.EqualValues(t, 2, f.calls.Load())
+
+			require.ErrorIs(t, (<-held).err, sio.ErrNamespaceClosed)
+			err = srv.Shutdown(ctx)
+			require.NotErrorIs(t, err, context.DeadlineExceeded, "no factory is running any more")
+			require.ErrorContains(t, err, `"/held"`)
+			f.settled(t, time.Now(), 2)
+		})
+	}
+
 	// Without a factory in progress there is nothing that an ended ctx could cut short. The
 	// repetitions catch a result that depends on the order of two goroutines.
 	run(t, "ShutdownWithEndedContext", func(t *testing.T) {
@@ -430,6 +534,32 @@ func TestNamespaceReadiness(t *testing.T) {
 			require.NoError(t, srv.Close())
 			require.ErrorIs(t, (<-late).err, sio.ErrNamespaceClosed)
 			require.NoError(t, srv.Shutdown(ended))
+		}
+	})
+
+	// The factory sees the cancellation of its context while the shutdown is still
+	// beginning, and returns at once: its creation is refused all the same. The contexts
+	// derived from that of the factory make the cancellation take long enough.
+	run(t, "FactoryReturnsOnCancellation", func(t *testing.T) {
+		for range 5 {
+			var derived []context.CancelFunc
+			f := newFakeFactory(func(ctx context.Context, _ int) error {
+				for range 20000 {
+					_, cancel := context.WithCancel(ctx)
+					derived = append(derived, cancel)
+				}
+				<-ctx.Done()
+				return nil
+			})
+			srv := newServer(t, f)
+			c := call(bg, srv, "/a")
+			synctest.Wait()
+			require.NoError(t, srv.Close())
+			require.ErrorIs(t, (<-c).err, sio.ErrNamespaceClosed)
+			require.Equal(t, []int32{1}, f.closes())
+			for _, cancel := range derived {
+				cancel()
+			}
 		}
 	})
 
@@ -570,21 +700,122 @@ func TestNamespaceShutdownRace(t *testing.T) {
 	}
 }
 
+// within requires that do returns: it reports a deadlock on a mutex, which a synctest
+// bubble does not detect.
+func within(t *testing.T, what string, do func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		do()
+	}()
+	select {
+	case <-done:
+	case <-time.After(stuck):
+		t.Fatalf("%s does not return", what)
+	}
+}
+
+// TestNamespaceFactoriesRunTogether requires that the factory of one namespace does not
+// wait for that of another one.
+func TestNamespaceFactoriesRunTogether(t *testing.T) {
+	entered := make(chan struct{}, 2)
+	both := make(chan struct{})
+	f := newFakeFactory(func(context.Context, int) error {
+		entered <- struct{}{}
+		<-both
+		return nil
+	})
+	srv := newServer(t, f)
+	a, b := call(context.Background(), srv, "/a"), call(context.Background(), srv, "/b")
+	release := sync.OnceFunc(func() { close(both) })
+	defer release()
+	for range 2 {
+		select {
+		case <-entered:
+		case <-time.After(stuck):
+			t.Fatal("the factory of the second namespace waits for the first")
+		}
+	}
+	release()
+	require.NoError(t, (<-a).err)
+	require.NoError(t, (<-b).err)
+}
+
+// TestServerAdapterCloseHoldsNoLock calls the server from Adapter.Close, for a registered
+// adapter and for one that its factory returns after the shutdown began.
+func TestServerAdapterCloseHoldsNoLock(t *testing.T) {
+	var srv *sio.Server
+	f := newFakeFactory(func(ctx context.Context, call int) error {
+		if call == 2 {
+			<-ctx.Done()
+		}
+		return nil
+	})
+	f.closing = func() {
+		if _, err := srv.Namespace(context.Background(), "/registered"); !errors.Is(err, sio.ErrNamespaceClosed) {
+			t.Errorf("Namespace during Adapter.Close: %v", err)
+		}
+	}
+	srv, err := sio.NewServer(sio.Options{Adapter: f.build}) // newServer would hang in its cleanup
+	require.NoError(t, err)
+	_, err = srv.Namespace(context.Background(), "/registered")
+	require.NoError(t, err)
+	<-f.contexts
+	late := call(context.Background(), srv, "/late")
+	<-f.contexts
+	within(t, "Shutdown", func() {
+		if err := srv.Shutdown(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	require.ErrorIs(t, (<-late).err, sio.ErrNamespaceClosed)
+	require.Equal(t, []int32{1, 1}, f.closes())
+}
+
+// TestServerCloseWaitsForShutdown calls Close while a Shutdown without a deadline closes the
+// adapter: Close returns after the adapter was closed.
+func TestServerCloseWaitsForShutdown(t *testing.T) {
+	closing, release := make(chan struct{}), make(chan struct{})
+	f := newFakeFactory(immediate)
+	f.closing = func() { close(closing); <-release }
+	srv := newServer(t, f)
+	_, err := srv.Namespace(context.Background(), "/a")
+	require.NoError(t, err)
+	ended := make(chan error, 1)
+	go func() { ended <- srv.Shutdown(context.Background()) }()
+	<-closing
+	closed := make(chan error, 1)
+	go func() { closed <- srv.Close() }()
+	select {
+	case err := <-closed:
+		t.Errorf("Close returned %v while the adapter was being closed", err)
+		closed <- nil
+	case <-time.After(atOnce):
+	}
+	close(release)
+	require.NoError(t, <-ended)
+	require.NoError(t, <-closed)
+	require.Equal(t, []int32{1}, f.closes())
+}
+
 // TestServerEndReportsAdapterErrors checks that Shutdown and Close return the errors of
 // Adapter.Close, each call again, and close no adapter twice.
 func TestServerEndReportsAdapterErrors(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		boom := errors.New("boom")
 		f := newFakeFactory(func(ctx context.Context, call int) error {
-			if call == 2 {
+			if call == 3 {
 				<-ctx.Done()
 			}
 			return nil
 		})
 		f.closeErr = boom
 		srv := newServer(t, f)
-		_, err := srv.Namespace(context.Background(), "/registered")
-		require.NoError(t, err)
+		for _, name := range []string{"/first", "/second"} {
+			_, err := srv.Namespace(context.Background(), name)
+			require.NoError(t, err)
+		}
 		late := call(context.Background(), srv, "/late")
 		synctest.Wait()
 		for _, end := range []func() error{
@@ -593,40 +824,32 @@ func TestServerEndReportsAdapterErrors(t *testing.T) {
 		} {
 			err := end()
 			require.ErrorIs(t, err, boom)
-			require.ErrorContains(t, err, `"/registered"`)
-			require.ErrorContains(t, err, `"/late"`)
+			for _, name := range []string{`"/first"`, `"/second"`, `"/late"`} {
+				require.ErrorContains(t, err, name)
+			}
 		}
 		require.ErrorIs(t, (<-late).err, sio.ErrNamespaceClosed)
-		require.Equal(t, []int32{1, 1}, f.closes())
+		require.Equal(t, []int32{1, 1, 1}, f.closes())
 	})
 }
 
-// TestNamespaceFactory checks what the factory gets and may return, the default factory
-// and the names of a namespace.
+// TestNamespaceFactory checks the namespace that a factory gets and the results it may
+// return.
 func TestNamespaceFactory(t *testing.T) {
 	ctx := context.Background()
-	t.Run("default", func(t *testing.T) {
-		srv, err := sio.NewServer(sio.Options{})
-		require.NoError(t, err)
-		root, err := srv.Namespace(ctx, "")
-		require.NoError(t, err)
-		require.Equal(t, "/", root.Name())
-		chat, err := srv.Namespace(ctx, "chat")
-		require.NoError(t, err)
-		same, err := srv.Namespace(ctx, "/chat")
-		require.NoError(t, err)
-		require.Same(t, chat, same)
-		require.NoError(t, srv.Shutdown(ctx))
-	})
-	t.Run("local sockets", func(t *testing.T) {
+	t.Run("namespace", func(t *testing.T) {
+		var given *sio.Namespace
+		var name string
 		var local sio.LocalSockets
 		srv, err := sio.NewServer(sio.Options{Adapter: func(_ context.Context, n *sio.Namespace) (sio.Adapter, error) {
-			local = n.LocalSockets()
+			given, name, local = n, n.Name(), n.LocalSockets()
 			return &fakeAdapter{}, nil
 		}})
 		require.NoError(t, err)
-		n, err := srv.Namespace(ctx, "/")
+		n, err := srv.Namespace(ctx, "/a")
 		require.NoError(t, err)
+		require.Same(t, given, n)
+		require.Equal(t, "/a", name)
 		require.NotNil(t, local)
 		require.Equal(t, local, n.LocalSockets())
 		require.ErrorIs(t, local.Deliver(ctx, "id", parser.Packet{}), sio.ErrSocketClosed)
@@ -644,10 +867,32 @@ func TestNamespaceFactory(t *testing.T) {
 		require.ErrorContains(t, err, `"/a"`)
 		require.NoError(t, srv.Shutdown(ctx))
 	})
+	t.Run("adapter with an error", func(t *testing.T) {
+		boom := errors.New("boom")
+		a := &fakeAdapter{}
+		entered := make(chan struct{}, 1)
+		srv, err := sio.NewServer(sio.Options{Adapter: func(ctx context.Context, n *sio.Namespace) (sio.Adapter, error) {
+			if n.Name() == "/late" {
+				entered <- struct{}{}
+				<-ctx.Done()
+			}
+			return a, boom
+		}})
+		require.NoError(t, err)
+		n, err := srv.Namespace(ctx, "/a")
+		require.Nil(t, n)
+		require.ErrorIs(t, err, boom)
+		late := call(ctx, srv, "/late")
+		<-entered
+		require.NoError(t, srv.Shutdown(ctx))
+		got := <-late
+		require.ErrorIs(t, got.err, sio.ErrNamespaceClosed)
+		require.ErrorIs(t, got.err, boom)
+		require.Zero(t, a.closes.Load(), "the server closed an adapter that the factory keeps")
+	})
 }
 
-// TestNewServer checks that NewServer validates the options and calls no factory, and that
-// a server it did not make behaves as one that was shut down.
+// TestNewServer checks that NewServer validates the options and calls no factory.
 func TestNewServer(t *testing.T) {
 	srv, err := sio.NewServer(sio.Options{MaxPendingAcks: -1})
 	require.Error(t, err)
@@ -656,11 +901,4 @@ func TestNewServer(t *testing.T) {
 	f := newFakeFactory(immediate)
 	require.NoError(t, newServer(t, f).Shutdown(context.Background()))
 	require.Zero(t, f.calls.Load())
-
-	for _, srv := range []*sio.Server{nil, {}} {
-		_, err := srv.Namespace(context.Background(), "/")
-		require.ErrorIs(t, err, sio.ErrNamespaceClosed)
-		require.NoError(t, srv.Shutdown(context.Background()))
-		require.NoError(t, srv.Close())
-	}
 }
