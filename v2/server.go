@@ -32,8 +32,9 @@ type Server struct {
 	closing    bool
 	namespaces map[string]*creation // nil only in the zero Server
 	closeErrs  []error              // of Adapter.Close
+	running    int                  // creations in progress; grows only while closing is false
+	idle       chan struct{}        // closed once closing is set and running is 0
 
-	workers  sync.WaitGroup // creations; Add only under mu while closing is false
 	teardown sync.Once
 }
 
@@ -56,7 +57,7 @@ func NewServer(opts Options) (*Server, error) {
 	if o.Adapter == nil {
 		o.Adapter = memoryAdapterFactory
 	}
-	s := &Server{opts: o, namespaces: make(map[string]*creation)}
+	s := &Server{opts: o, namespaces: make(map[string]*creation), idle: make(chan struct{})}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	return s, nil
 }
@@ -117,7 +118,7 @@ func (s *Server) creation(name string, start bool) *creation {
 	if c == nil && start {
 		c = &creation{ready: make(chan struct{})}
 		s.namespaces[name] = c
-		s.workers.Add(1)
+		s.running++
 		go s.create(c, name)
 	}
 	return c
@@ -126,10 +127,7 @@ func (s *Server) creation(name string, start bool) *creation {
 // refusal completes err, the reason why Namespace returns no namespace: once shutdown has
 // begun the result also matches ErrNamespaceClosed, and ctx.Err() when ctx has ended.
 func (s *Server) refusal(ctx context.Context, err error) error {
-	s.mu.Lock()
-	closing := s.closing
-	s.mu.Unlock()
-	if !closing {
+	if !s.ending() {
 		return err
 	}
 	if !errors.Is(err, ErrNamespaceClosed) {
@@ -141,47 +139,69 @@ func (s *Server) refusal(ctx context.Context, err error) error {
 	return err
 }
 
-// create calls the adapter factory and settles c. Whether the adapter is registered or
-// closed is decided under the lock that sets closing, so exactly one of create and finish
-// closes it.
+// ending reports whether shutdown has begun.
+func (s *Server) ending() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closing
+}
+
+// create calls the adapter factory and settles c with its result.
 func (s *Server) create(c *creation, name string) {
-	defer s.workers.Done()
 	n := &Namespace{name: name, local: noSockets{}}
 	adapter, err := s.opts.Adapter(s.ctx, n)
 	if err == nil && adapter == nil {
 		err = errors.New("the adapter factory returned no adapter")
 	}
-
-	s.mu.Lock()
-	closing := s.closing
-	if !closing {
-		if err != nil {
-			c.err = fmt.Errorf("socketio: namespace %q: %w", name, err)
-			delete(s.namespaces, name)
-		} else {
-			n.adapter = adapter
-			c.nsp = n
-		}
-		close(c.ready)
-	}
-	s.mu.Unlock()
-	if !closing {
-		return
-	}
-
-	if err != nil {
-		c.err = fmt.Errorf("socketio: namespace %q: %w: %w", name, ErrNamespaceClosed, err)
-	} else {
-		s.closeAdapter(name, adapter)
-		c.err = fmt.Errorf("socketio: namespace %q: %w", name, ErrNamespaceClosed)
-	}
-	close(c.ready)
+	s.settle(c, n, adapter, err)
 }
 
-// begin marks the start of shutdown and cancels the context of the adapter factories.
+// settle ends the creation c of n with the result of the factory. Whether the adapter is
+// registered or closed is decided under the lock that sets closing, so exactly one of
+// settle and finish closes it. The creation stops counting as running in the step that
+// wakes its callers, so a caller that then calls Shutdown finds it complete.
+func (s *Server) settle(c *creation, n *Namespace, adapter Adapter, err error) {
+	s.mu.Lock()
+	switch {
+	case s.closing:
+		s.mu.Unlock()
+		c.err = s.discard(n.name, adapter, err)
+		s.mu.Lock()
+	case err != nil:
+		c.err = fmt.Errorf("socketio: namespace %q: %w", n.name, err)
+		delete(s.namespaces, n.name)
+	default:
+		n.adapter = adapter
+		c.nsp = n
+	}
+	close(c.ready)
+	s.running--
+	if s.closing && s.running == 0 {
+		close(s.idle)
+	}
+	s.mu.Unlock()
+}
+
+// discard closes the adapter of a creation that shutdown overtook and returns the error of
+// that creation.
+func (s *Server) discard(name string, adapter Adapter, err error) error {
+	if err != nil {
+		return fmt.Errorf("socketio: namespace %q: %w: %w", name, ErrNamespaceClosed, err)
+	}
+	s.closeAdapter(name, adapter)
+	return fmt.Errorf("socketio: namespace %q: %w", name, ErrNamespaceClosed)
+}
+
+// begin marks the start of shutdown and then cancels the context of the adapter factories,
+// so that a factory that sees the cancellation finds closing set when it returns.
 func (s *Server) begin() {
 	s.mu.Lock()
-	s.closing = true
+	if !s.closing {
+		s.closing = true
+		if s.running == 0 {
+			close(s.idle)
+		}
+	}
 	s.mu.Unlock()
 	s.cancel()
 }
@@ -190,7 +210,8 @@ func (s *Server) begin() {
 // context of the adapter factories that are running, waits for them until ctx ends and
 // then closes the adapters of the registered namespaces. When ctx ends first, it closes
 // those adapters without waiting further and returns an error matching ctx.Err(); a
-// factory that returns later still has its adapter closed.
+// factory that returns later still has its adapter closed. When no factory is running, a ctx
+// that has ended is not an error, on a repeated call either.
 //
 // The error also carries the errors of the Adapter.Close calls that have returned. ctx
 // does not bound Adapter.Close. Shutdown is idempotent, may be called together with Close
@@ -202,7 +223,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	s.begin()
-	err := wait(ctx, &s.workers)
+	err := s.wait(ctx)
 	return errors.Join(err, s.finish())
 }
 
@@ -249,17 +270,23 @@ func (s *Server) closeAdapter(name string, a Adapter) {
 	}
 }
 
-// wait waits for wg until ctx ends. The goroutine it leaves behind then ends with wg.
-func wait(ctx context.Context, wg *sync.WaitGroup) error {
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
+// wait waits until no creation is running or ctx ends. begin precedes it. An ended ctx is an
+// error only while a creation is running, whichever of the two the select sees.
+func (s *Server) wait(ctx context.Context) error {
 	select {
-	case <-done:
+	case <-s.idle:
+		return nil
+	default:
+	}
+	select {
+	case <-s.idle:
 		return nil
 	case <-ctx.Done():
+	}
+	select {
+	case <-s.idle:
+		return nil
+	default:
 		return ctx.Err()
 	}
 }

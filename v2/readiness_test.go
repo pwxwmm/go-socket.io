@@ -369,6 +369,37 @@ func TestNamespaceReadiness(t *testing.T) {
 		f.settled(t, time.Now(), 1)
 	})
 
+	// Without a factory in progress there is nothing that an ended ctx could cut short. The
+	// repetitions catch a result that depends on the order of two goroutines.
+	run(t, "ShutdownWithEndedContext", func(t *testing.T) {
+		ended, cancel := context.WithCancel(bg)
+		cancel()
+		boom := errors.New("boom")
+		for range 200 {
+			require.NoError(t, newServer(t, newFakeFactory(immediate)).Shutdown(ended))
+
+			f := newFakeFactory(immediate)
+			f.closeErr = boom
+			srv := newServer(t, f)
+			_, err := srv.Namespace(bg, "/a")
+			require.NoError(t, err)
+			for range 3 {
+				err := srv.Shutdown(ended)
+				require.ErrorIs(t, err, boom)
+				require.NotErrorIs(t, err, context.Canceled)
+			}
+
+			// The last creation has ended when its caller returns.
+			f = newFakeFactory(func(ctx context.Context, _ int) error { <-ctx.Done(); return nil })
+			srv = newServer(t, f)
+			late := call(bg, srv, "/late")
+			synctest.Wait()
+			require.NoError(t, srv.Close())
+			require.ErrorIs(t, (<-late).err, sio.ErrNamespaceClosed)
+			require.NoError(t, srv.Shutdown(ended))
+		}
+	})
+
 	// Step (1) of the order, without the sockets that R3 needs.
 	run(t, "Closed", func(t *testing.T) {
 		release := make(chan struct{})
