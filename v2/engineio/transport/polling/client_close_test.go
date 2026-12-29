@@ -170,6 +170,11 @@ func TestClientUnusableResponse(t *testing.T) {
 		{"over MaxPayload", func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, "4"+strings.Repeat("a", payload.DefaultMaxPayload))
 		}, payload.ErrTooLarge},
+		{"over MaxPayload, without an end", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, "4"+strings.Repeat("a", payload.DefaultMaxPayload))
+			w.(http.Flusher).Flush()
+			<-r.Context().Done() // CLOSE does not wait for the rest of the body
+		}, payload.ErrTooLarge},
 		{"cut off", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Length", "100")
 			_, _ = io.WriteString(w, "4abc")
@@ -180,6 +185,7 @@ func TestClientUnusableResponse(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, posts := dialClosing(t, tc.poll, nil)
+			defer time.AfterFunc(5*time.Second, func() { _ = c.Close() }).Stop() // fails a reader that hangs
 			_, _, _, err := c.NextReader()
 			require.ErrorIs(t, err, tc.err)
 			require.Eventually(t, func() bool { return len(posts()) > 0 }, 5*time.Second, time.Millisecond)

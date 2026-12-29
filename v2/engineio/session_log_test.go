@@ -1,6 +1,7 @@
 package engineio_test
 
 import (
+	"bytes"
 	"io"
 	"log/slog"
 	"net/http"
@@ -146,6 +147,13 @@ func TestSessionCloseRecord(t *testing.T) {
 				})
 				require.ErrorIs(t, err, payload.ErrInvalidPayload)
 				require.Equal(t, 1, n)
+			} else { // only websocket returns these errors
+				w, err = conn.NextWriter(frame.String)
+				require.NoError(t, err)
+				_, _ = w.Write(bytes.Repeat([]byte("a"), 1<<20+1)) // the limit is 1 MiB
+				require.ErrorIs(t, w.Close(), websocket.ErrTooLarge)
+				_, err = conn.NextWriter(frame.Type(9))
+				require.ErrorIs(t, err, transport.ErrInvalidFrame)
 			}
 			w, err = conn.NextWriter(frame.String) // the session is open
 			require.NoError(t, err)
