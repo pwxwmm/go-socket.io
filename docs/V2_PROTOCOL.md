@@ -71,8 +71,8 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   next poll is not a write and `WriteTimeout` does not bound it; the Go polling client's
   requests stay bounded by its `http.Client`. An expired write of a websocket message or
   frame or of a poll response closes the session with reason `transport error`, also when
-  a `PING` and other writers are queued behind it. An expired write of the `ok` of a POST
-  is only logged, and the session continues.
+  a `PING` and other writers are queued behind it. An expired write of the `ok` of a POST, or
+  of a poll response that holds only `NOOP`, does not end the session.
   The Node server has no write timeout.
 - Overlapping polls: one GET waits for packets at a time. A GET that arrives while
   another one waits is answered with HTTP 400 and closes the session with reason
@@ -89,8 +89,11 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   instead. A later poll or POST gets HTTP 400 with code 1. A client that cancels its waiting
   poll ends the session with reason `transport error` (`poll connection closed prematurely`),
   as does any other cancellation of the request context. A POST received in full before such a
-  failure is still delivered. A deadline of the request context, such as that of a middleware,
-  answers a waiting poll with `NOOP` when it passes, and the session goes on. A close
+  failure is still delivered, also during an upgrade, unless the session closes before the
+  application has read it, as the next `PING` closes it: the POST then gets HTTP 400. When the
+  deadline of the request context passes, a waiting poll is answered with `NOOP` and the session
+  goes on; a middleware that answers the request itself at that deadline, such as
+  `http.TimeoutHandler`, sends its own answer instead. A close
   by the application while no poll waits is not announced: the next poll gets code 1, where
   the Node server keeps the session for up to 30 s to answer that poll with `CLOSE`. During an
   upgrade, from the answer to the probe, a cancelled poll does not end the session unless a
@@ -220,11 +223,10 @@ server->>server: close old conn
   other than GET).
   The server logs each of its rejections, the 501 and 502 included, as
   `engineio: request rejected` with a `reason`. The polling transport logs the same record
-  through `logger.Log` for an overlapping poll and for a poll whose write deadline has passed,
-  `reason="flush"`, at WARN, or at DEBUG when the connection was closed or an earlier poll
-  already reported that deadline; for a poll or POST to a connection that has ended,
-  `reason="unknown sid"`, at DEBUG;
-  and for an invalid method, `reason="bad method"`.
+  through `logger.Log`: `reason="flush"` for an overlapping poll, at WARN, and for a poll whose
+  write deadline has passed, at WARN, or at DEBUG when the connection was closed or an earlier
+  poll already reported that deadline; `reason="unknown sid"`, at DEBUG, for a poll or POST to a
+  connection that has ended; `reason="bad method"` for an invalid method.
 
   The official Engine.IO v4 test suite runs against the server in CI; what the harness
   changes is in

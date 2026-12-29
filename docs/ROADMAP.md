@@ -1606,7 +1606,7 @@ its anchors. Besides the two items above it covers:
 The PR that creates `docs/MIGRATION.md` adds its row to the documentation table of
 `CLAUDE.md`.
 
-DoD: both official suites (`engine.io-protocol/test-suite`,
+DoD: both official suites (`docs/engine.io-protocol/v4-test-suite` of `socketio/socket.io`,
 `socket.io-protocol/test-suite`) pass in CI against the Go server; a CI Node script with
 real `socket.io-client@4` covers connect, namespace with auth, ack both ways, binary,
 disconnect, reconnect after a server restart through `Shutdown`; parser and payload unit tests cover every
