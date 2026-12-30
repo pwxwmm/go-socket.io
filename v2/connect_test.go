@@ -60,6 +60,62 @@ func (h *hold) next() *Socket {
 	return receive(h.t, h.entered)
 }
 
+// nextOr returns the socket of the next callback that waits, or the next packet for p when
+// that comes first. A task whose deadline has passed before a callback other than its first
+// middleware starts answers the client and does not call it, so a test that needs the
+// callback to run at the deadline cannot wait for it alone. After a packet the caller
+// repeats its case with a longer ConnectTimeout (atDeadline).
+func (h *hold) nextOr(p *peer) (*Socket, string) {
+	h.t.Helper()
+	select {
+	case s := <-h.entered:
+		return s, ""
+	default:
+	}
+	select {
+	case s := <-h.entered:
+		return s, ""
+	case pkt, ok := <-p.packets:
+		return nil, p.text(pkt, ok)
+	case <-time.After(waitFor):
+		h.t.Fatal("no callback and no packet")
+		return nil, ""
+	}
+}
+
+// atDeadline runs a case that needs an order which only the deadline of a task decides: the
+// deadline has to pass after a step of the test or of the task and not before it. run sees
+// which came first and reports false for the wrong order. The case then starts again with
+// twice the ConnectTimeout, so a stall of the machine costs an attempt and no failure. Each
+// attempt is a subtest, whose server and clients are gone before the next one starts. Code
+// that never gives the order fails here.
+func atDeadline(t *testing.T, timeout time.Duration, run func(t *testing.T, timeout time.Duration) bool) {
+	t.Helper()
+	for done := false; !done; timeout *= 2 {
+		require.Less(t, timeout, 2*waitFor, "the deadline came first in every attempt")
+		if !t.Run(timeout.String(), func(t *testing.T) { done = run(t, timeout) }) {
+			t.FailNow()
+		}
+	}
+}
+
+// blocked returns how many callbacks of h wait, once these are all the CONNECT tasks of ses
+// that still run. The caller has read the answer of every task, so that each has ended, and
+// takes nothing from h meanwhile: a task then either waits in h or returns without having
+// called it, the number of tasks only falls and the number of waiting callbacks only grows,
+// and they are equal only at their final value.
+func (f *fixture) blocked(ses *session, h *hold) int {
+	f.t.Helper()
+	n := 0
+	require.Eventually(f.t, func() bool {
+		ses.mu.Lock()
+		defer ses.mu.Unlock()
+		n = len(h.entered)
+		return len(ses.tasks) == n
+	}, waitFor, time.Millisecond)
+	return n
+}
+
 // stallWriter makes the writer of the gated server wait in the write of a message that w
 // sends, and returns the function that lets it go on. Until then the writer does not end a
 // session that drains, so what the test does to the draining session comes first.
@@ -436,8 +492,9 @@ func TestConnectTask(t *testing.T) {
 	t.Run("deadline", func(t *testing.T) {
 		overTransports(t, func(t *testing.T, tr transport.Transport) {
 			for _, in := range []string{"middleware", "OnConnect"} {
-				t.Run(in, func(t *testing.T) {
-					const timeout = 50 * time.Millisecond
+				// run reports false when a deadline was before the step that the case needs
+				// first: the start of the callback that blocks, or the answer of the second task.
+				run := func(t *testing.T, timeout time.Duration) bool {
 					f := start(t, Options{ConnectTimeout: timeout})
 					n := f.namespace("/")
 					h := newHold(t)
@@ -457,29 +514,39 @@ func TestConnectTask(t *testing.T) {
 					p := f.dial(tr)
 					begin := time.Now()
 					p.send("0")
-					old := h.next()
+					old, got := h.nextOr(p)
+					if old == nil {
+						require.Equal(t, "4"+deadlineError, got)
+						return false
+					}
 					require.Equal(t, "4"+deadlineError, p.next())
 					require.GreaterOrEqual(t, time.Since(begin), timeout)
 					f.endedFor(old, "connect timeout")
 					ses := f.opened(p)
 					f.slots(ses, 1, 0)
 
-					var got string
-					for ok := true; ok; ok = got == "4"+deadlineError { // which a slow machine can reach
-						p.send("0")
-						got = p.next()
+					p.send("0")
+					if got = p.next(); got == "4"+deadlineError {
+						h.open()
+						return false
 					}
 					ackedID(t, "0", got)
 					s := f.socket(ses, "/")
 					require.NotSame(t, old, s)
 					f.slots(ses, 1, 0) // that of the callback that still runs
+					before := later.Load()
 					h.let(nil)
 					f.settled(ses)
 					if in == "middleware" {
-						require.EqualValues(t, 1, later.Load(), "OnConnect of the task that has ended")
+						require.EqualValues(t, 1, before, "OnConnect of the second task")
+						require.Equal(t, before, later.Load(), "OnConnect of the task that has ended")
 					}
 					require.NoError(t, s.SendPacket(bg, event(`["next"]`)))
 					require.Equal(t, `2["next"]`, p.next(), "the late return was answered")
+					return true
+				}
+				t.Run(in, func(t *testing.T) {
+					atDeadline(t, 50*time.Millisecond, run)
 				})
 			}
 		})
@@ -487,29 +554,36 @@ func TestConnectTask(t *testing.T) {
 
 	// A callback that returns because of its deadline does not win against it.
 	t.Run("return at the deadline", func(t *testing.T) {
-		f := start(t, Options{ConnectTimeout: 5 * time.Millisecond})
-		n, b, c := f.namespace("/"), f.namespace("/b"), f.namespace("/c")
-		var opened atomic.Int32 // not when the deadline is before OnConnect
-		f.use(n, func(ctx context.Context, _ *Socket, _ json.RawMessage) error { <-ctx.Done(); return nil })
-		f.onConnect(b, func(ctx context.Context, _ *Socket) error { opened.Add(1); <-ctx.Done(); return nil })
-		f.onConnect(c, func(ctx context.Context, _ *Socket) error { <-ctx.Done(); return ctx.Err() })
-		left, cLeft := f.onDisconnect(b), f.onDisconnect(c)
-		p := f.dial(nil)
-		for range 50 {
-			p.send("0")
-			require.Equal(t, "4"+deadlineError, p.next())
-			p.send("0/c,")
-			require.Equal(t, "4/c,"+deadlineError, p.next())
-			p.send("0/b,")
-			require.Equal(t, "4/b,"+deadlineError, p.next())
+		// run returns how often the OnConnect that returns nil has started. The deadline can
+		// be before it, every time on a machine that is slow enough.
+		run := func(t *testing.T, timeout time.Duration) int32 {
+			f := start(t, Options{ConnectTimeout: timeout})
+			n, b, c := f.namespace("/"), f.namespace("/b"), f.namespace("/c")
+			var opened atomic.Int32
+			f.use(n, func(ctx context.Context, _ *Socket, _ json.RawMessage) error { <-ctx.Done(); return nil })
+			f.onConnect(b, func(ctx context.Context, _ *Socket) error { opened.Add(1); <-ctx.Done(); return nil })
+			f.onConnect(c, func(ctx context.Context, _ *Socket) error { <-ctx.Done(); return ctx.Err() })
+			left, cLeft := f.onDisconnect(b), f.onDisconnect(c)
+			p := f.dial(nil)
+			ses := f.opened(p)
+			for range 50 {
+				for _, prefix := range []string{"", "/c,", "/b,"} {
+					p.send("0" + prefix)
+					require.Equal(t, "4"+prefix+deadlineError, p.next())
+					// The task keeps its slot after the answer. A CONNECT that had to wait for
+					// one would close the session after the same few milliseconds.
+					f.slots(ses, 0, 0)
+				}
+			}
+			f.idle()
+			for range opened.Load() {
+				require.Equal(t, "/b connect timeout", receive(t, left))
+			}
+			left.none(t)
+			cLeft.none(t) // its OnConnect returned an error
+			return opened.Load()
 		}
-		f.idle()
-		require.Positive(t, opened.Load())
-		for range opened.Load() {
-			require.Equal(t, "/b connect timeout", receive(t, left))
-		}
-		left.none(t)
-		cLeft.none(t) // its OnConnect returned an error
+		atDeadline(t, 5*time.Millisecond, func(t *testing.T, timeout time.Duration) bool { return run(t, timeout) > 0 })
 	})
 
 	// One ConnectTimeout, which starts with the task and not with the arrival of its CONNECT,
@@ -661,26 +735,44 @@ func TestConnectPanic(t *testing.T) {
 	}
 	if name := os.Getenv(panicCase); name != "" {
 		tt := cases[name]
-		timeout := time.Hour
-		if name == "DelAll at the deadline" {
-			timeout = 50 * time.Millisecond
+		// connect sends one CONNECT to a new server and returns the client and whether
+		// OnConnect has started.
+		connect := func(t *testing.T, timeout time.Duration) (*peer, *atomic.Bool) {
+			f := start(t, Options{ConnectTimeout: timeout, Adapter: func(ctx context.Context, n *Namespace) (Adapter, error) {
+				a, err := memoryAdapterFactory(ctx, n)
+				return &brokenAdapter{Adapter: a, method: tt.method}, err
+			}})
+			n := f.namespace("/")
+			joined := &atomic.Bool{}
+			if tt.middleware != nil {
+				f.use(n, func(ctx context.Context, _ *Socket, _ json.RawMessage) error { return tt.middleware(ctx) })
+				f.onConnect(n, func(ctx context.Context, _ *Socket) error {
+					joined.Store(true)
+					if timeout != time.Hour {
+						select {} // the timer of the task ends the socket
+					}
+					return errors.New("rejected")
+				})
+			}
+			p := f.dial(nil)
+			p.send("0")
+			return p, joined
 		}
-		f := start(t, Options{ConnectTimeout: timeout, Adapter: func(ctx context.Context, n *Namespace) (Adapter, error) {
-			a, err := memoryAdapterFactory(ctx, n)
-			return &brokenAdapter{Adapter: a, method: tt.method}, err
-		}})
-		n := f.namespace("/")
-		if tt.middleware != nil {
-			f.use(n, func(ctx context.Context, _ *Socket, _ json.RawMessage) error { return tt.middleware(ctx) })
-			f.onConnect(n, func(ctx context.Context, _ *Socket) error {
-				if timeout != time.Hour {
-					select {} // the timer of the task ends the socket
-				}
-				return errors.New("rejected")
-			})
+		if name != "DelAll at the deadline" {
+			connect(t, time.Hour)
+			select {} // the parent stops a process that does not end
 		}
-		f.dial(nil).send("0")
-		select {} // the parent stops a process that does not end
+		// The timer calls DelAll only for a socket that has joined, which is so once
+		// OnConnect has started. A deadline before that rejects the client without DelAll,
+		// and the case starts again with more time. DelAll precedes the answer, so the
+		// client of a socket that has joined gets none.
+		atDeadline(t, 50*time.Millisecond, func(t *testing.T, timeout time.Duration) bool {
+			p, joined := connect(t, timeout)
+			got := p.next()
+			require.False(t, joined.Load(), "the deadline ended a socket that had joined, and the process went on")
+			require.Equal(t, "4"+deadlineError, got)
+			return false
+		})
 	}
 	for name, tt := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1741,18 +1833,18 @@ func TestConnectPending(t *testing.T) {
 // TestConnectWaitTimeout: a CONNECT behind callbacks that never return closes the session
 // ConnectTimeout after its arrival.
 func TestConnectWaitTimeout(t *testing.T) {
-	// overdue sends the one CONNECT text and requires the end of the session.
-	overdue := func(t *testing.T, f *fixture, p *peer, s *Socket, left ends, text, nsp string) {
+	// overdue requires the end of the session for the CONNECT of nsp that was sent after
+	// begin, and not before its ConnectTimeout. logged are the records before that end.
+	overdue := func(t *testing.T, f *fixture, p *peer, s *Socket, left ends, begin time.Time, nsp string, logged ...string) {
 		t.Helper()
-		begin := time.Now()
-		p.send(text)
 		require.Equal(t, "/ handler queue full", receive(t, left))
 		require.GreaterOrEqual(t, time.Since(begin), f.srv.opts.ConnectTimeout)
 		f.endedFor(s, "handler queue full")
 		require.Equal(t, "closed", p.next())
 		require.Equal(t, "forced close", s.ses.conn.CloseReason())
-		require.Eventually(t, func() bool { return len(f.log.all()) == 1 }, waitFor, time.Millisecond)
-		require.Equal(t, "WARN socketio: unhandled error nsp="+nsp+" err="+errConnectWait.Error(), f.log.all()[0])
+		logged = append(logged, "WARN socketio: unhandled error nsp="+nsp+" err="+errConnectWait.Error())
+		require.Eventually(t, func() bool { return len(f.log.all()) == len(logged) }, waitFor, time.Millisecond)
+		require.Equal(t, logged, f.log.all())
 	}
 
 	t.Run("waiting", func(t *testing.T) {
@@ -1769,7 +1861,9 @@ func TestConnectWaitTimeout(t *testing.T) {
 			p.send("0/a,")
 			h.next()
 			require.Equal(t, "4/a,"+deadlineError, p.next())
-			overdue(t, f, p, s, left, "0/b,", "/b")
+			begin := time.Now()
+			p.send("0/b,")
+			overdue(t, f, p, s, left, begin, "/b")
 			h.open()
 			f.idle()
 			require.Zero(t, calls.Load())
@@ -1779,9 +1873,12 @@ func TestConnectWaitTimeout(t *testing.T) {
 
 	t.Run("replacement", func(t *testing.T) {
 		overTransports(t, func(t *testing.T, tr transport.Transport) {
-			// On a slow machine the task can reach its deadline before the replacement
-			// arrives, which then replaces nothing.
-			for timeout := 100 * time.Millisecond; ; timeout *= 2 {
+			// Three steps have to precede a deadline, and the case starts again with more time
+			// when one does not: OnConnect starts before the deadline of its task, the
+			// replacement arrives before it too, or it replaces nothing, and the newest
+			// CONNECT arrives before the ConnectTimeout of the replacement that waits, which
+			// would close the session for the older one.
+			run := func(t *testing.T, timeout time.Duration) bool {
 				f := start(t, Options{ConnectTimeout: timeout})
 				h := newHold(t)
 				root, a := f.namespace("/"), f.namespace("/a")
@@ -1791,7 +1888,11 @@ func TestConnectWaitTimeout(t *testing.T) {
 				p := f.dial(tr)
 				s := f.connect(p, "/")
 				p.send("0/a,")
-				task := h.next()
+				task, got := h.nextOr(p)
+				if task == nil {
+					require.Equal(t, "4/a,"+deadlineError, got)
+					return false
+				}
 				p.send(`0/a,{"first":1}`)
 				receive(t, task.Context().Done())
 				task.mu.Lock()
@@ -1799,25 +1900,34 @@ func TestConnectWaitTimeout(t *testing.T) {
 				task.mu.Unlock()
 				if reason == reasonConnectTimeout {
 					h.open()
-					continue
+					return false
 				}
 				require.Equal(t, leftFirst, reason)
 				// The newest CONNECT waits from its own arrival, behind the same callback.
-				overdue(t, f, p, s, left, "0/a,", "/a")
+				begin := time.Now()
+				p.send("0/a,")
+				p.send("0/none,") // answered when the session was open after the CONNECT before it
+				if got = p.next(); got == "closed" {
+					h.open()
+					return false
+				}
+				require.Contains(t, got, "Invalid namespace")
+				overdue(t, f, p, s, left, begin, "/a", "WARN socketio: unhandled error nsp=/none err=Invalid namespace")
 				h.open()
 				require.Equal(t, "/a "+leftFirst, receive(t, aLeft))
 				f.idle()
 				require.EqualValues(t, 1, calls.Load())
 				f.settled(s.ses)
-				return
+				return true
 			}
+			atDeadline(t, 100*time.Millisecond, run)
 		})
 	})
 
 	// A CONNECT that takes the place of one that waits has its own ConnectTimeout, from its
 	// own arrival.
 	t.Run("replacement of a waiting one", func(t *testing.T) {
-		for timeout := 200 * time.Millisecond; ; timeout *= 2 {
+		atDeadline(t, 200*time.Millisecond, func(t *testing.T, timeout time.Duration) bool {
 			f := start(t, Options{MaxConcurrentConnects: 1, ConnectTimeout: timeout})
 			h := newHold(t)
 			root := f.namespace("/")
@@ -1836,15 +1946,13 @@ func TestConnectWaitTimeout(t *testing.T) {
 			p.send("0/none,")
 			got := p.next()
 			if got == "closed" { // a slow machine: the first waited too long
-				h.open()
-				f.idle()
-				continue
+				return false
 			}
 			require.Contains(t, got, "Invalid namespace")
 			require.Equal(t, "/ handler queue full", receive(t, left))
 			require.GreaterOrEqual(t, time.Since(begin), timeout)
-			return
-		}
+			return true
+		})
 	})
 
 	// A timer that has fired finds that its CONNECT has started or was withdrawn.
@@ -1891,7 +1999,8 @@ func TestDisconnectInConnect(t *testing.T) {
 	}
 	for _, tt := range tests {
 		for _, how := range []leaving{leaveNamespace, leaveSession} {
-			// run reports false when the deadline was before the end was recorded.
+			// run reports false when the deadline was before the callback started or before
+			// the end was recorded.
 			run := func(t *testing.T, tr transport.Transport, timeout time.Duration) bool {
 				f := start(t, Options{ConnectTimeout: timeout})
 				n, b := f.namespace("/"), f.namespace("/b")
@@ -1907,7 +2016,12 @@ func TestDisconnectInConnect(t *testing.T) {
 				p := f.dial(tr)
 				f.connect(p, "/b")
 				p.send("0")
-				s := h.next()
+				s, got := h.nextOr(p)
+				if s == nil {
+					require.Equal(t, "4"+deadlineError, got)
+					require.NotZero(t, tt.timeout, "a deadline after an hour")
+					return false
+				}
 				if tt.timeout == 0 {
 					require.NoError(t, s.SendPacket(bg, event(`["one"]`)))
 					require.NoError(t, s.Disconnect())
@@ -1969,8 +2083,7 @@ func TestDisconnectInConnect(t *testing.T) {
 						require.True(t, run(t, tr, time.Hour))
 						return
 					}
-					for timeout := tt.timeout; !run(t, tr, timeout); timeout *= 2 { // on a slow machine
-					}
+					atDeadline(t, tt.timeout, func(t *testing.T, timeout time.Duration) bool { return run(t, tr, timeout) })
 				})
 			})
 		}
@@ -2178,62 +2291,81 @@ func TestOnDisconnect(t *testing.T) {
 func TestHeartbeatWhileBlocked(t *testing.T) {
 	const beats = 5
 	engine := engineio.Options{PingInterval: 10 * time.Millisecond, PingTimeout: time.Hour}
-	opts := Options{ConnectTimeout: 250 * time.Millisecond, Engine: engine}
+	options := func(timeout time.Duration) Options { return Options{ConnectTimeout: timeout, Engine: engine} }
 	block := map[string]func(f *fixture, h *hold, n *Namespace){
 		"middleware": func(f *fixture, h *hold, n *Namespace) { f.use(n, h.middleware) },
 		"OnConnect":  func(f *fixture, h *hold, n *Namespace) { f.onConnect(n, h.run) },
 	}
+	// Each run reports false when not all four callbacks block: the deadline of a task was
+	// before its OnConnect started. The case then starts again with more time.
 	for name, register := range block {
-		t.Run(name, func(t *testing.T) {
-			t.Run("polling", func(t *testing.T) {
-				f := start(t, opts)
-				h := newHold(t)
-				p := f.poller()
-				for i := range 4 {
-					register(f, h, f.namespace(fmt.Sprintf("/%d", i)))
-					p.post(fmt.Sprintf("40/%d,", i))
-				}
-				for range 4 {
-					h.next()
-				}
-				answers, pings := 0, 0
-				for answers < 4 || pings < beats {
-					for _, m := range p.raw() {
-						if m == "2" {
-							pings++
-							require.Equal(t, http.StatusOK, p.post("3"))
-						} else {
-							require.Contains(t, m, deadlineError)
-							answers++
-						}
+		overPolling := func(t *testing.T, timeout time.Duration) bool {
+			f := start(t, options(timeout))
+			h := newHold(t)
+			p := f.poller()
+			for i := range 4 {
+				register(f, h, f.namespace(fmt.Sprintf("/%d", i)))
+				p.post(fmt.Sprintf("40/%d,", i))
+			}
+			answers, pings := 0, 0
+			for answers < 4 || pings < beats {
+				for _, m := range p.raw() {
+					if m == "2" {
+						pings++
+						require.Equal(t, http.StatusOK, p.post("3"))
+					} else {
+						require.Contains(t, m, deadlineError)
+						answers++
 					}
 				}
-				f.slots(f.session(p.sid), 4, 0) // after the deadline
-			})
-			t.Run("websocket", func(t *testing.T) {
-				f, g := startGated(t, opts)
-				h := newHold(t)
-				p := f.dial(nil)
-				for i := range 4 {
-					register(f, h, f.namespace(fmt.Sprintf("/%d", i)))
-					p.send(fmt.Sprintf("0/%d,", i))
+			}
+			ses := f.session(p.sid)
+			if f.blocked(ses, h) < 4 {
+				return false
+			}
+			// After the deadline, and they block still: the reader went on beside them.
+			for pings = 0; pings < beats; {
+				for _, m := range p.raw() {
+					require.Equal(t, "2", m)
+					pings++
+					require.Equal(t, http.StatusOK, p.post("3"))
 				}
-				for range 4 {
-					h.next()
-				}
-				for range 4 {
-					require.Contains(t, p.next(), deadlineError)
-				}
-				read := g.read.Load()
-				const pong = 7 // the packet, 2 bytes of header and 4 of the mask
-				require.Eventually(t, func() bool { return g.read.Load() >= read+beats*pong }, waitFor, time.Millisecond)
-				f.slots(f.session(p.conn.ID()), 4, 0)
-			})
+			}
+			f.slots(ses, 4, 0)
+			return true
+		}
+		overWebsocket := func(t *testing.T, timeout time.Duration) bool {
+			f, g := startGated(t, options(timeout))
+			h := newHold(t)
+			p := f.dial(nil)
+			for i := range 4 {
+				register(f, h, f.namespace(fmt.Sprintf("/%d", i)))
+				p.send(fmt.Sprintf("0/%d,", i))
+			}
+			for range 4 {
+				require.Contains(t, p.next(), deadlineError)
+			}
+			ses := f.session(p.conn.ID())
+			if f.blocked(ses, h) < 4 {
+				return false
+			}
+			read := g.read.Load()
+			const pong = 7 // the packet, 2 bytes of header and 4 of the mask
+			require.Eventually(t, func() bool { return g.read.Load() >= read+beats*pong }, waitFor, time.Millisecond)
+			f.slots(ses, 4, 0)
+			return true
+		}
+		t.Run(name, func(t *testing.T) {
+			for over, run := range map[string]func(*testing.T, time.Duration) bool{"polling": overPolling, "websocket": overWebsocket} {
+				t.Run(over, func(t *testing.T) {
+					atDeadline(t, 250*time.Millisecond, run)
+				})
+			}
 		})
 	}
 
 	t.Run("OnDisconnect", func(t *testing.T) {
-		f := start(t, opts)
+		f := start(t, options(time.Hour))
 		n := f.namespace("/")
 		entered, release := make(chan struct{}), make(chan struct{})
 		require.NoError(t, n.OnDisconnect(func(context.Context, *Socket, string) { close(entered); <-release }))

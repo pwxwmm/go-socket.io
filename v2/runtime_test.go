@@ -299,19 +299,25 @@ func (p *peer) next() string {
 	p.t.Helper()
 	select {
 	case pkt, ok := <-p.packets:
-		if !ok {
-			return "closed"
-		}
-		text, bin, err := parser.Encode(pkt, parser.Limits{MaxEventBytes: 16 << 20})
-		require.NoError(p.t, err)
-		for _, b := range bin {
-			text = append(append(text, '+'), b...)
-		}
-		return string(text)
+		return p.text(pkt, ok)
 	case <-time.After(waitFor):
 		p.t.Fatal("no packet from the server")
 		return ""
 	}
+}
+
+// text returns what next returns for a value received from packets.
+func (p *peer) text(pkt parser.Packet, ok bool) string {
+	p.t.Helper()
+	if !ok {
+		return "closed"
+	}
+	text, bin, err := parser.Encode(pkt, parser.Limits{MaxEventBytes: 16 << 20})
+	require.NoError(p.t, err)
+	for _, b := range bin {
+		text = append(append(text, '+'), b...)
+	}
+	return string(text)
 }
 
 // connect joins nsp and returns its socket.
