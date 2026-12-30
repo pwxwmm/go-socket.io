@@ -112,13 +112,17 @@ func (s *Socket) end(reason string) bool {
 	return true
 }
 
-// finish ends the socket for reason. It is the only function that ends one: it removes the
+// finish ends the socket for reason, or for that of its session when the session has begun to
+// end, because the first cause wins. It is the only function that ends one: it removes the
 // socket from the adapter, cancels its context, discards what waits behind a pending CONNECT,
 // frees the namespace on the session and queues farewell, if any, behind the packets that
 // the socket has sent. An acked socket then runs its OnDisconnect on its worker; for a
 // pending one the CONNECT task does it (Socket.callback). mu is held and the socket has not
 // ended.
 func (s *Socket) finish(reason string, farewell *group) {
+	if first := s.ses.endReason(); first != "" {
+		reason = first
+	}
 	s.ended, s.reason = true, reason
 	if s.joined {
 		s.nsp.adapter.DelAll(s.id)

@@ -1273,6 +1273,39 @@ func TestConnectNoAnswer(t *testing.T) {
 		}
 	})
 
+	// Whatever ends the socket after its session has begun to end and before it reaches the
+	// socket: the reason is that of the session, whose cause was first.
+	t.Run("reason of the session", func(t *testing.T) {
+		expired, cancel := context.WithDeadline(bg, time.Now().Add(-time.Second))
+		defer cancel()
+		for name, end := range map[string]func(s *Socket){
+			"deadline":    func(s *Socket) { s.expire(expired) },
+			"replacement": func(s *Socket) { _, err := s.replace(); require.NoError(t, err) },
+			"DISCONNECT":  func(s *Socket) { require.True(t, s.end(reasonClientDisconnect)) },
+		} {
+			t.Run(name, func(t *testing.T) {
+				f := start(t, Options{ConnectTimeout: time.Hour})
+				n := f.namespace("/")
+				h := newHold(t)
+				f.onConnect(n, h.run)
+				left := f.onDisconnect(n)
+				p := f.dial(nil)
+				p.send("0")
+				s := h.next()
+				s.ses.mu.Lock() // as session.drain does
+				s.ses.settle(reasonShutdown)
+				s.ses.state = sessionDraining
+				s.ses.out.seal()
+				s.ses.mu.Unlock()
+				end(s)
+				f.endedFor(s, "server shutting down")
+				h.let(nil)
+				require.Equal(t, "/ server shutting down", receive(t, left))
+				require.Equal(t, "closed", p.next())
+			})
+		}
+	})
+
 	// Shutdown waits for the callback that calls it and so returns when its ctx ends, here
 	// with the socket. Close waits for no callback.
 	t.Run("called from OnConnect", func(t *testing.T) {

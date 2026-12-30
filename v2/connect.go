@@ -356,14 +356,14 @@ func (s *Socket) open() bool {
 	ack := encodeControl(parser.Connect, s.nsp.name, []byte(`{"sid":"`+string(s.id)+`"}`))
 	s.mu.Lock()
 	if !s.ended {
-		if reason, open := s.ses.answer(s, append([]group{ack}, s.held...)); open {
+		if s.ses.answer(s, append([]group{ack}, s.held...)) {
 			s.acked = true
 			s.held = nil
 			if s.leaving != stay {
 				s.finish(reasonServerDisconnect, s.farewell())
 			}
 		} else {
-			s.finish(reason, nil)
+			s.finish("", nil) // for the reason of the session
 		}
 	}
 	acked := s.acked
@@ -373,16 +373,16 @@ func (s *Socket) open() bool {
 }
 
 // answer queues the CONNECT ack of s and the groups behind it in place of what s has
-// reserved. It queues nothing and returns the reason when the session has ended or drains.
-func (ses *session) answer(s *Socket, groups []group) (reason string, open bool) {
+// reserved. It queues nothing and returns false when the session has ended or drains.
+func (ses *session) answer(s *Socket, groups []group) bool {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	if ses.state != sessionOpen {
-		return ses.reason, false
+		return false
 	}
 	ses.authBytes -= len(s.auth)
 	ses.out.settle(s.kept, s.keptBytes, groups...)
-	return "", true
+	return true
 }
 
 // drainRecorded drains the session when the application has asked for its end during the

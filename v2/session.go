@@ -339,6 +339,16 @@ func (ses *session) receiver(p parser.Packet) (state sessionState, s *Socket, wa
 	return ses.state, s, place >= 0
 }
 
+// endReason returns the reason for which the session has begun to end, or "".
+func (ses *session) endReason() string {
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ses.state == sessionOpen {
+		return ""
+	}
+	return ses.reason
+}
+
 // dropped logs a packet that has no receiver.
 func (ses *session) dropped(p parser.Packet) {
 	ses.srv.log.Debug("socketio: packet dropped",
