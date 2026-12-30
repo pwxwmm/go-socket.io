@@ -168,10 +168,11 @@ func (expiredError) Is(target error) bool { return target == os.ErrDeadlineExcee
 //
 // One goroutine at a time delivers. For a goroutine with a MESSAGE, deliver returns when the hook
 // has had it, whoever called the hook, so no more waits than the writes in progress. That goroutine
-// delivers up to the last MESSAGE that waited when it came and hands over to the next one. A
-// goroutine with a control packet waits for nobody and calls the hook for control packets only: it
-// can hold the heartbeat or an upgrade, or be a hook that closes the session. A control packet
-// behind a MESSAGE is delivered by the goroutine of that MESSAGE, which has yet to end its deliver.
+// waits for its turn, delivers up to the last MESSAGE that waited when it came, if the hook has
+// not had it yet, and hands over to the next goroutine. A goroutine with a control packet waits for
+// nobody and calls the hook for control packets only: it can hold the heartbeat or an upgrade, or
+// be a hook that closes the session. A control packet behind a MESSAGE is delivered by the
+// goroutine of that MESSAGE, which has yet to end its deliver.
 type flow struct {
 	s       *Session
 	out     bool
@@ -185,20 +186,16 @@ type flow struct {
 	alone   [1]flowPacket // the array of waiting for the first packet
 	past    int64         // how many packets the hook has had
 	busy    bool          // a goroutine delivers
-	turns   []*waiter     // in the order of upTo
-	ended   bool          // the session is closed: nobody waits, and who delivers delivers all
+	// The goroutines that wait, in the order of their packets. true: it delivers now; false: the
+	// session is closed.
+	turns []chan bool
+	ended bool // the session is closed: nobody waits, and who delivers delivers all
 }
 
 type flowPacket struct {
 	internal.PacketInfo
 	transport string
 	payload   []byte // only for the redactor
-}
-
-// waiter is a goroutine that waits for the packets up to the number upTo.
-type waiter struct {
-	upTo int64
-	turn chan bool // true: it delivers now; false: the hook has had them
 }
 
 // observed returns the flow of the packets that the session writes or reads, or nil when nothing
@@ -267,10 +264,10 @@ func (f *flow) deliver(message bool) {
 			f.mu.Unlock()
 			return
 		}
-		w := &waiter{upTo, make(chan bool, 1)}
-		f.turns = append(f.turns, w)
+		turn := make(chan bool, 1)
+		f.turns = append(f.turns, turn)
 		f.mu.Unlock()
-		if !<-w.turn {
+		if !<-turn {
 			return
 		}
 		f.mu.Lock()
@@ -288,7 +285,7 @@ func (f *flow) deliver(message bool) {
 func (f *flow) leave() {
 	f.busy = len(f.turns) > 0
 	if f.busy {
-		f.turns[0].turn <- true
+		f.turns[0] <- true
 		f.turns = f.turns[1:]
 	}
 	f.mu.Unlock()
@@ -308,10 +305,6 @@ func (f *flow) call(p flowPacket) {
 		}
 		f.past++
 		f.pending.Add(-1)
-		for len(f.turns) > 0 && f.turns[0].upTo <= f.past {
-			f.turns[0].turn <- false
-			f.turns = f.turns[1:]
-		}
 		if !returned {
 			f.leave()
 		}
@@ -337,8 +330,8 @@ func (f *flow) end() {
 	}
 	f.mu.Lock()
 	f.ended = true
-	for _, w := range f.turns {
-		w.turn <- false
+	for _, turn := range f.turns {
+		turn <- false
 	}
 	f.turns = nil
 	f.mu.Unlock()

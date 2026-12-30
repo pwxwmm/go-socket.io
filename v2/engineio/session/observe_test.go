@@ -234,25 +234,34 @@ func TestFlowControl(t *testing.T) {
 }
 
 // TestFlowEnds: the close of the session, which a hook can make, releases the goroutines that wait
-// for their turn, and no goroutine waits after it. The one that delivers then delivers all.
+// for their turn while the hook still runs, and no goroutine waits after it. The one that delivers
+// then delivers all.
 func TestFlowEnds(t *testing.T) {
 	var log callLog
-	var f *flow
-	entered, release := make(chan struct{}), make(chan struct{})
-	f = flowOf(func(n int) {
-		if log.add(n); n == 1 {
+	var s *Session
+	entered, release, released := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	hooks := unobserved()
+	hooks.WritesPackets = true
+	hooks.PacketWrite = func(_ context.Context, _ internal.SessionInfo, p internal.PacketInfo) {
+		if p.Type != packet.MESSAGE {
+			return
+		}
+		if log.add(p.Bytes); p.Bytes == 1 {
 			close(entered)
 			<-release
-			f.end()
-			returns(t, "deliver in the hook that has closed the session", func() { f.deliver(true) })
+			assert.NoError(t, s.Close())
+			returns(t, "a deliver that waited", func() { <-released })
+			returns(t, "a later deliver", func() { s.out.Load().deliver(true) })
 		}
-	})
+	}
+	s = openObserved(t, newPeerConn(), "websocket", time.Hour, time.Hour, hooks)
+	f := s.out.Load()
 	f.put(packet.MESSAGE, 1)
 	var wg sync.WaitGroup
 	wg.Go(func() { f.deliver(true) })
 	<-entered
 	f.put(packet.MESSAGE, 2, 3)
-	wg.Go(func() { f.deliver(true) })
+	go func() { f.deliver(true); close(released) }()
 	f.waiters(t, 1)
 	close(release)
 	returns(t, "deliver", wg.Wait)
