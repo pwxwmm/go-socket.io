@@ -1213,11 +1213,7 @@ func TestServerEnd(t *testing.T) {
 		receive(t, held)
 		closed := make(chan error, 1)
 		go func() { closed <- f.srv.Close() }()
-		require.Eventually(t, func() bool {
-			s.ses.mu.Lock()
-			defer s.ses.mu.Unlock()
-			return s.ses.state == sessionClosed
-		}, waitFor, time.Millisecond)
+		f.waitStack("(*Server).Close", "(*Socket).end(") // it waits for the socket
 		select {
 		case err := <-closed:
 			t.Fatalf("Close returned %v before the socket had ended", err)
