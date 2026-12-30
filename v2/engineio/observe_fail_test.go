@@ -256,8 +256,10 @@ func TestAppPollingPackets(t *testing.T) {
 	ws, err := f.dial(t, conn.ID(), nil)
 	require.NoError(t, err)
 	sendProbe(t, ws)
+	// The connection answers a poll with a NOOP of its own when the upgrade pauses it, which nobody
+	// reports. The next poll gets that of the session.
+	require.Contains(t, packets(log.wait(t, "PacketWrite", 5)), "noop text 0 polling")
 	stop()
 	writePacket(t, ws, packet.UPGRADE, "")
 	log.wait(t, "UpgradeEnd", 1)
-	require.Contains(t, packets(log.wait(t, "PacketWrite", 5)), "noop text 0 polling")
 }
