@@ -181,7 +181,8 @@ func TestInstanceLoggerDisabledNoAlloc(t *testing.T) {
 	require.NoError(t, s.Close())
 }
 
-// BenchmarkLogDisabled opens and closes a session whose logger has DEBUG off. The allocations are those of the session, its logger and its timer.
+// BenchmarkLogDisabled opens and closes a session whose logger has DEBUG off. The allocations are
+// those of the session, its logger and its timer.
 func BenchmarkLogDisabled(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
