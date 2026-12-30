@@ -429,11 +429,7 @@ func (s *Session) WriteBatch(take func() []payload.Packet) (n int, err error) {
 	var rest []payload.Packet // taken and not written
 	var invalid error         // that of the first packet that is no MESSAGE; rest ends before it
 	taken := false
-	defer func() {
-		if taken {
-			s.out.Load().deliver(true)
-		}
-	}()
+	defer func() { s.out.Load().deliver(true) }()
 	for {
 		conn, name := s.current()
 		b, ok := conn.(batchWriter)

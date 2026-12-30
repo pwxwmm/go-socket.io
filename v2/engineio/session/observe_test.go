@@ -61,9 +61,10 @@ func openObserved(t *testing.T, conn transport.Conn, name string, interval, time
 }
 
 // TestSessionOnePingAtATime: while the PING of the session is held by a hook, the timer starts no
-// other one; the PING that is due then follows as soon as the hook returns.
+// other one; the PING that is due then follows as soon as the hook returns. The PacketWrite of a PING
+// waits for no other packet.
 func TestSessionOnePingAtATime(t *testing.T) {
-	var running, most, calls atomic.Int32
+	var running, most, calls, written atomic.Int32
 	release := make(chan struct{})
 	hooks := unobserved()
 	hooks.PingSent = func(context.Context, internal.SessionInfo) {
@@ -73,11 +74,18 @@ func TestSessionOnePingAtATime(t *testing.T) {
 		}
 		running.Add(-1)
 	}
+	hooks.WritesPackets = true
+	hooks.PacketWrite = func(_ context.Context, _ internal.SessionInfo, p internal.PacketInfo) {
+		if p.Type == packet.PING {
+			written.Add(1)
+		}
+	}
 	conn := newPeerConn()
 	s := openObserved(t, conn, "websocket", 10*time.Millisecond, time.Minute, hooks)
 	readUntilError(s)
 	require.Equal(t, packet.OPEN, conn.receive(t).pt)
 	require.Equal(t, packet.PING, conn.receive(t).pt)
+	require.Eventually(t, func() bool { return written.Load() == 1 }, 5*time.Second, time.Millisecond, "no PacketWrite")
 	conn.send(t, packet.PONG)
 	require.Eventually(t, func() bool {
 		s.upgradeLocker.RLock()
