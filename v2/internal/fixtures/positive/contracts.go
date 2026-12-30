@@ -54,7 +54,8 @@ var EngineHooks = &engineio.Hooks{
 	PongReceived:    func(context.Context, engineio.SessionInfo, time.Duration) {},
 }
 
-func ComposeContracts(l *slog.Logger) sio.Options {
+// ComposeContracts adds a second logger to the records of the server, which has those of l itself.
+func ComposeContracts(l, audit *slog.Logger) sio.Options {
 	assertType[engineio.PacketInfo](engineio.PacketInfo{Type: packet.MESSAGE, Frame: frame.String, Bytes: 7})
 	assertType[sio.RemoteSocket](sio.RemoteSocket{
 		ID: "socket", Rooms: []sio.Room{"socket", "room"},
@@ -64,9 +65,9 @@ func ComposeContracts(l *slog.Logger) sio.Options {
 		Rooms: []sio.Room{"room"}, Except: []sio.Room{"excluded"}, Flags: sio.BroadcastFlags{Local: true},
 	})
 	return sio.Options{
-		Logger: l, Adapter: externaladapter.New, Hooks: sio.ChainHooks(SocketHooks, sio.LoggingHooks(l)),
+		Logger: l, Adapter: externaladapter.New, Hooks: sio.ChainHooks(SocketHooks, sio.LoggingHooks(audit)),
 		Engine: engineio.Options{
-			Logger: l, Hooks: engineio.ChainHooks(EngineHooks, engineio.LoggingHooks(l)),
+			Logger: l, Hooks: engineio.ChainHooks(EngineHooks, engineio.LoggingHooks(audit)),
 			PayloadPreviewBytes: 128, PayloadRedactor: RedactMessages,
 		},
 	}

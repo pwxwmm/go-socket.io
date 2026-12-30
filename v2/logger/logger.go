@@ -37,7 +37,9 @@
 // A log handler is code of the application. The engineio packages call it on the
 // goroutine that has the record, without a lock, so it can close the server,
 // session or client whose record it handles, and write to a session, where a write
-// on polling waits for the next poll of the client. It must not write to a client:
+// on polling waits for the next poll of the client. It must not write to a session
+// while it has a record at LevelTrace, nor in Enabled: a writer can wait for the
+// record of a packet, a ping or a pong. It must not write to a client:
 // a polling client can have the record on the goroutine that sends its writes, and
 // such a write ends only with the client. A handler that blocks holds its goroutine
 // and what waits for it, never another session:
@@ -56,7 +58,8 @@
 //   - the goroutines of an upgrade, and those of the polling client that send its
 //     requests: the end of an upgrade and failures of either
 //   - the goroutine that has read or written a packet, and the timer that sends the
-//     PINGs: the packet, ping and pong records, at LevelTrace
+//     PINGs: the packet, ping and pong records, at LevelTrace; a writer of messages, or
+//     the reader, can wait while another goroutine has such a record of the session
 //   - the caller that closes a client, the timer of a client that gets no PING, and
 //     the goroutine that ends a polling client for its reader: a failure to close the
 //     connection or to send the CLOSE packet
@@ -75,7 +78,7 @@
 //
 // # Levels
 //
-// The library logs WARN and DEBUG records only; it logs no ERROR or INFO
+// The library logs WARN, DEBUG and LevelTrace records; it logs no ERROR or INFO
 // record. WARN marks a failure no caller receives, such as
 // "socketio: unhandled error" or a rejected request (DEBUG for those that a client can
 // repeat for a session that has ended or that it has broken).

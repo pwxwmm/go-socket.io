@@ -40,13 +40,19 @@ srv := engineio.NewServer(&engineio.Options{
 | `SessionClose` | once for each `SessionOpen`, with the reason, the error of a `transport error` and the time since the open | of the session |
 | `UpgradeStart` | for an upgrade that the session can make, before the transport accepts the request | of the session |
 | `UpgradeEnd` | once for each `UpgradeStart`; a nil error means that the session is on the new transport | that `UpgradeStart` returned |
-| `PacketRead` | for each packet of a body or message that is valid as a whole, control packets included | of the session |
+| `PacketRead` | for each packet that the session takes from a body or message that is valid as a whole, control packets included; a packet that ends the session, `CLOSE` or `PING`, is the last one, and the rest of its body is dropped, as is what the application has not read when it closes the session | of the session |
 | `PacketWrite` | for each packet that is given to the network, also when that write fails; not for a message that the transport refuses, such as invalid UTF-8 or one over the limit | of the session |
 | `PingSent` | after a `PING` has been written | of the session |
 | `PongReceived` | for a `PONG` that answers a `PING`, with the time since that write | of the session |
 
 A request that names a session is no handshake: its failure is a `RequestRejected` only, and one
 that is no possible upgrade (`bad upgrade`) has no `UpgradeStart`.
+
+A handshake ends exactly once in every case. A session whose `OPEN` is not in the answer to the
+request that opens it cannot be fetched by another request: when that request ends first, because
+its context is done for example, the handshake fails with `init` and the session leaves the
+server. So does one whose `ConnInitor` panics; on websocket it can be open by then, and ends with
+the close reason `transport error`.
 
 **Context.** The context of a session has the values of the request that opened it, those that
 `HandshakeStart` added and, from the return of `SessionOpen` on, those that `SessionOpen` added.
@@ -64,21 +70,30 @@ can come after `SessionClose`, and a `PongReceived` before its `PingSent`. The `
 
 **Goroutines.** A hook runs on the goroutine that has the event, under no lock: that of the HTTP
 request, the reader inside `NextReader`, a writer, the ping timer, the caller that closes the
-session, or one that the library starts. It can use the session and the server: write, close, ask
-for `Count`. Hooks of different sessions run at the same time.
+session, or one that the library starts. Hooks of different sessions run at the same time.
 
-**Blocking.** A hook must return soon: it holds what runs on its goroutine. The library bounds
-two cases. When more than 64 packets of a session and direction wait for a slow packet hook, each
-goroutine that adds one waits for room up to one second; and on polling the reader waits at most
-one second for `PacketRead` and `PongReceived`, so that a hook which writes to the session cannot
-hold an upgrade. A hook that outlasts that second sees later events come before it returns.
+**What a hook may do.** Each hook may close its session and the server, and ask for `Count`.
+
+- `PacketRead`, `PacketWrite`, `PingSent`, `PongReceived` and the redactor must return soon, must not
+  write to a session and must not wait for a goroutine that does: a writer can wait for them. The
+  same holds for a log handler while it has a record of these hooks, all at TRACE, and always for its
+  `Enabled`.
+- The other hooks may write to the session too. On polling such a write waits for the next poll.
+
+**A slow packet hook** slows the session and does not make the library hold more. A writer of
+messages, `WriteBatch` included, returns when the hook has had its messages, and `NextReader` when
+it has had the message; only what the writes in progress carry waits, with its payload if there is
+a redactor. A writer calls the hook for the messages before its own, and then hands over. The
+goroutines of the heartbeat and of an upgrade call packet hooks for control packets only and
+wait for no other goroutine's calls; the goroutine of a message before such a packet can report it.
+Once the session is closed nobody waits, and one goroutine reports the packets that are left.
 While a hook holds the heartbeat goroutine (`PingSent`, `PacketWrite` of a `PING`), the session
 sends no other `PING`.
 
 **Panics.** The server recovers no panic of a hook or of the redactor. On a request goroutine
 net/http does; on another one the panic ends the process. The operation whose start hook panics has
 no end hook. A handshake or an upgrade in which other application code panics, such as the
-`RequestChecker` or the transport, ends with the error `panic in application code`.
+`RequestChecker`, `ConnInitor` or the transport, ends with the error `panic in application code`.
 
 **Metadata.** What a hook gets is borrowed for the call: copy what you keep, `Preview` above all.
 Error texts, reasons and addresses are at most 1024 bytes long; a cut error still matches with
@@ -115,7 +130,7 @@ source for counting handshakes.
 | `checker` | the `RequestChecker` refused the request |
 | `accept` | the method is not `GET`, or the transport refused the request, for example its origin |
 | `no_hijacker` | the `ResponseWriter` of a websocket request has no `http.Hijacker` |
-| `init` | the session could not be created or its `OPEN` packet not be sent, also because `OPEN` is larger than `MaxPayload` on websocket |
+| `init` | the session could not be created or its `OPEN` packet not be sent, also because the request ended before or `OPEN` is larger than `MaxPayload` on websocket |
 | `timeout` | the write of the 101 response or of `OPEN` passed `WriteTimeout` |
 | `closed` | the session was closed, by the application or the server, before it was open |
 
@@ -194,6 +209,8 @@ the hook, so that a handler can add the trace of the application. A failed opera
 
 `transport` in `handshake start` and `request rejected` is the name in the request. `dir` is `in` or
 `out`, seen from the server, `frame` is `text` or `binary`, and `payload` is the preview, present
-only when there is one. The other records of the engineio packages, at DEBUG, name a failure with
-`err` that no hook has, such as a connection that does not close; on the server they have the
-context of the request, session or upgrade. A record of a client has `context.Background()`.
+only when there is one. The other records of the engineio packages name a failure with `err` that no
+hook has, such as a connection that does not close. They are at DEBUG, except
+`engineio: close reader failed` of a client, at WARN when its `Dial` cannot close the reader of the
+`OPEN` packet. On the server they have the context of the request, session or upgrade. A record of
+a client has `context.Background()`.

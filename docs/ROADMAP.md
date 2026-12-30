@@ -1762,7 +1762,12 @@ Hook lifecycle contract (result/reason values are documented closed enums):
 metrics: `HandshakeEnd` is their sole counter/duration source. `SessionOpen` fires
 only after a successful handshake, and each open has one close. Hooks receive
 borrowed metadata only for the duration of the call; observers retaining it must
-copy. `PacketRead` and `PacketWrite` fire for every packet, and `PacketInfo.Bytes` is the
+copy. `PacketRead`, `PacketWrite`, `PingSent`, `PongReceived` and the redactor must return soon and
+must not write to a session; they may close the session or the server. The same holds for a
+log handler while it has a record of these hooks (TRACE). The other hooks, and a log handler on
+every other record, may write to the session and close it. A slow packet hook slows the writers
+and the reader of its session: what waits for it is never more than the writes in progress.
+`PacketRead` and `PacketWrite` fire for every packet, and `PacketInfo.Bytes` is the
 size of its payload without the packet type and before base64. `PacketInfo.Preview` is capped
 at 256 bytes, excludes auth-bearing CONNECT
 payloads and is empty by default. Add `engineio.Options.PayloadPreviewBytes` as an
@@ -1933,12 +1938,12 @@ event names to `_unknown` and dynamic namespaces to their registered pattern
 before creating metric attributes; raw names may remain in logs/spans. Session
 duration uses final transport; it does not represent duration per transport.
 
-**Documentation.** `docs/OBSERVABILITY.md` owns `SOCKETIO_LOG_LEVEL`, the levels, the
-log keys, the full `request rejected` reason list, the hook contract (goroutine, non-blocking, no `Emit`, no panic recovery),
-the cardinality rule and the span and instrument catalogue. `CLAUDE.md` gets the
-ownership row and the `contrib/otel/` layout row; `README.md` gets one line linking
-to it. `TestObservabilityDocLists` (root) reflects over both `Hooks` structs and
-fails if a field name is missing from the doc.
+**Documentation.** `docs/OBSERVABILITY.md` owns the levels and keys of the records, the full
+`request rejected` reason list, the hook contract (goroutine, which hooks may write, no panic
+recovery), the cardinality rule and the span and instrument catalogue; the documentation of
+package `logger` owns `SOCKETIO_LOG_LEVEL`. `CLAUDE.md` gets the ownership row and the
+`contrib/otel/` layout row; `README.md` gets one line linking to it. `TestObservabilityDocLists`
+(root) reflects over both `Hooks` structs and fails if a field name is missing from the doc.
 
 DoD for 2.4: `TestHooksCoverEveryHookPoint`, `TestChainHooksOrder`, `TestNilHooks`,
 `TestEmitWithAckEndsOnDisconnect`, `TestEmitWithAckTimeout`,

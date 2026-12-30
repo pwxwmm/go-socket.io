@@ -234,6 +234,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - A `PONG` counts only as the answer to a `PING` that was written (roadmap 2.4E). A polling
   client that sends `PONG`s and never polls loses its session with `ping timeout`; before, it
   kept the session and each `pingInterval` added a goroutine that waited to send a `PING`.
+- A polling handshake whose request ends before the `OPEN` packet is in its answer fails, and a
+  session whose `ConnInitor` panics is closed, also on websocket; both leave the server. Before, such
+  a polling session waited for ever for a poll that could not come.
 - Every `engineio: request rejected` record of a request with a `sid` has it. A refused polling
   POST has such a record, at DEBUG, with the reason `content type`, `too large` or `post`, and a poll
   after the one with the reason `flush` has `flush again`.
