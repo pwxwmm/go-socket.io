@@ -261,3 +261,67 @@ func TestInstanceLoggerCloseFailure(t *testing.T) {
 		})
 	}
 }
+
+// TestInstanceLoggerOwnCancel: the client cancels its requests, because it refuses a poll
+// response or is closed, which fails the read of the rest of a response. That failure has no
+// record; the refusal has its own.
+func TestInstanceLoggerOwnCancel(t *testing.T) {
+	const open = `0{"sid":"x","upgrades":[],"pingInterval":25000,"pingTimeout":20000}`
+	for _, refused := range []string{http.MethodGet, http.MethodPost} {
+		t.Run(refused, func(t *testing.T) {
+			body, reading := &closeNotifyBody{closed: make(chan struct{})}, make(chan struct{}, 1)
+			client := &http.Client{Transport: dialOpenRoundTripper(func(r *http.Request) (*http.Response, error) {
+				switch {
+				case r.URL.Query().Get("sid") == "":
+					return answer(io.NopCloser(strings.NewReader(open))), nil
+				case r.Method != refused:
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				}
+				body.Reader = canceledReader{r.Context(), reading}
+				resp := answer(body)
+				resp.StatusCode = http.StatusInternalServerError
+				return resp, nil
+			})}
+			conn, err := (&Transport{Client: client}).Dial(&url.URL{Scheme: "http", Host: "host"}, nil)
+			require.NoError(t, err)
+			c := conn.(*clientConn)
+			rec := logtest.NewRecorder()
+			internal.SetLogger(c, slog.New(rec))
+			defer func() { _ = c.Close() }()
+			_, err = c.Open()
+			require.NoError(t, err)
+			if refused == http.MethodPost {
+				w, err := c.NextWriter(frame.String, packet.MESSAGE)
+				require.NoError(t, err)
+				require.NoError(t, w.Close())
+				<-reading
+				require.NoError(t, c.Close())
+			}
+			select {
+			case <-body.closed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the body is not released")
+			}
+			logtest.Quiesce(t) // the record would follow the release
+			var msgs []string
+			for _, m := range rec.Find("") {
+				msgs = append(msgs, m["msg"])
+			}
+			require.Equal(t, map[string][]string{http.MethodGet: {"engineio: get request failed"}}[refused], msgs)
+		})
+	}
+}
+
+// canceledReader fails as the body of a response does once its request is canceled, after the
+// cancel.
+type canceledReader struct {
+	ctx     context.Context
+	reading chan<- struct{}
+}
+
+func (r canceledReader) Read([]byte) (int, error) {
+	r.reading <- struct{}{}
+	<-r.ctx.Done()
+	return 0, r.ctx.Err()
+}
