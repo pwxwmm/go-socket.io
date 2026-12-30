@@ -778,24 +778,23 @@ func TestConnectQueue(t *testing.T) {
 		ackedID(t, "0", p.next())
 		ackedID(t, "0/b,", p.next())
 	})
-}
 
-// TestConnectRegistration: a CONNECT that waited gets the callbacks that are registered when
-// its task starts.
-func TestConnectRegistration(t *testing.T) {
-	f := start(t, Options{MaxConcurrentConnects: 1, ConnectTimeout: time.Hour})
-	h := newHold(t)
-	f.use(f.namespace("/"), h.middleware)
-	b := f.namespace("/b")
-	p := f.dial(nil)
-	p.send("0")
-	s := h.next()
-	p.send("0/b,")
-	f.slots(s.ses, 1, 1)
-	f.use(b, func(context.Context, *Socket, json.RawMessage) error { return errors.New("no") })
-	h.let(nil)
-	ackedID(t, "0", p.next())
-	require.Equal(t, `4/b,{"message":"no"}`, p.next())
+	// A CONNECT that waited gets the callbacks that are registered when its task starts.
+	t.Run("registration", func(t *testing.T) {
+		f := start(t, Options{MaxConcurrentConnects: 1, ConnectTimeout: time.Hour})
+		h := newHold(t)
+		f.use(f.namespace("/"), h.middleware)
+		b := f.namespace("/b")
+		p := f.dial(nil)
+		p.send("0")
+		s := h.next()
+		p.send("0/b,")
+		f.slots(s.ses, 1, 1)
+		f.use(b, func(context.Context, *Socket, json.RawMessage) error { return errors.New("no") })
+		h.let(nil)
+		ackedID(t, "0", p.next())
+		require.Equal(t, `4/b,{"message":"no"}`, p.next())
+	})
 }
 
 func TestConnectReplaced(t *testing.T) {
