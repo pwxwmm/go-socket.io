@@ -174,15 +174,15 @@ type flow struct {
 	redacts bool // the redactor gets every packet; decided when the session opens
 
 	active  atomic.Bool  // somebody observes the packets, as of the last call of observed
-	pending atomic.Int32 // len(waiting)-next
+	pending atomic.Int32 // len(waiting)
 
 	mu      sync.Mutex // guards the fields below; nothing is called under it
 	waiting []flowPacket
-	next    int       // the first of waiting that the hook has not had
-	past    int64     // how many packets the hook has had
-	busy    bool      // a goroutine delivers
-	turns   []*waiter // in the order of upTo
-	ended   bool      // the session is closed: nobody waits, and who delivers delivers all
+	alone   [1]flowPacket // the array of waiting for the first packet
+	past    int64         // how many packets the hook has had
+	busy    bool          // a goroutine delivers
+	turns   []*waiter     // in the order of upTo
+	ended   bool          // the session is closed: nobody waits, and who delivers delivers all
 }
 
 type flowPacket struct {
@@ -236,6 +236,9 @@ func (f *flow) add(transport string, ft frame.Type, pt packet.Type, data []byte,
 
 func (f *flow) addPacket(p flowPacket) {
 	f.mu.Lock()
+	if len(f.waiting) == 0 {
+		f.waiting = f.alone[:0]
+	}
 	f.waiting = append(f.waiting, p)
 	f.pending.Add(1)
 	f.mu.Unlock()
@@ -249,9 +252,9 @@ func (f *flow) deliver(message bool) {
 	}
 	f.mu.Lock()
 	var upTo int64
-	for i := len(f.waiting) - 1; message && i >= f.next; i-- {
+	for i := len(f.waiting) - 1; message && i >= 0; i-- {
 		if f.waiting[i].Type == packet.MESSAGE {
-			upTo = f.past + int64(i-f.next) + 1
+			upTo = f.past + int64(i) + 1
 			break
 		}
 	}
@@ -269,8 +272,8 @@ func (f *flow) deliver(message bool) {
 		f.mu.Lock()
 	}
 	f.busy = true
-	for f.next < len(f.waiting) && (f.past < upTo || f.ended || len(f.turns) == 0 && f.waiting[f.next].Type != packet.MESSAGE) {
-		p := f.waiting[f.next]
+	for len(f.waiting) > 0 && (f.past < upTo || f.ended || len(f.turns) == 0 && f.waiting[0].Type != packet.MESSAGE) {
+		p := f.waiting[0]
 		f.mu.Unlock()
 		f.call(p)
 	}
@@ -294,18 +297,13 @@ func (f *flow) call(p flowPacket) {
 	returned := false
 	defer func() {
 		f.mu.Lock()
-		f.waiting[f.next] = flowPacket{} // keeps no payload
-		f.next++
+		f.waiting[0], f.alone[0] = flowPacket{}, flowPacket{} // keep no payload
+		f.waiting = f.waiting[1:]
+		if len(f.waiting) == 0 {
+			f.waiting = nil // nor a long batch
+		}
 		f.past++
 		f.pending.Add(-1)
-		if f.next == len(f.waiting) || 2*f.next >= cap(f.waiting) { // the queue may never empty
-			n := copy(f.waiting, f.waiting[f.next:])
-			clear(f.waiting[n:])
-			f.waiting, f.next = f.waiting[:n], 0
-			if n == 0 && cap(f.waiting) > 64 { // after a long batch
-				f.waiting = nil
-			}
-		}
 		for len(f.turns) > 0 && f.turns[0].upTo <= f.past {
 			f.turns[0].turn <- false
 			f.turns = f.turns[1:]
@@ -374,7 +372,7 @@ func (s *Session) received(transport string, ft frame.Type, pt packet.Type, r io
 	} else {
 		var err error
 		data, err = io.ReadAll(r)
-		r = &readPacket{Reader: bytes.NewReader(data), err: err, Closer: r}
+		r = &readPacket{bytes.NewReader(data), err, r}
 	}
 	f.add(transport, ft, pt, data, false)
 	f.deliver(pt == packet.MESSAGE)
@@ -383,23 +381,14 @@ func (s *Session) received(transport string, ft frame.Type, pt packet.Type, r io
 
 // readPacket reads a packet that has been read from Closer, up to the error err.
 type readPacket struct {
-	*bytes.Reader
-	err error
+	data *bytes.Reader
+	err  error
 	io.Closer
 }
 
 func (r *readPacket) Read(p []byte) (int, error) {
-	n, err := r.Reader.Read(p)
+	n, err := r.data.Read(p)
 	if err == io.EOF && r.err != nil {
-		err = r.err
-	}
-	return n, err
-}
-
-// WriteTo hides that of Reader, which knows no err.
-func (r *readPacket) WriteTo(w io.Writer) (int64, error) {
-	n, err := r.Reader.WriteTo(w)
-	if err == nil {
 		err = r.err
 	}
 	return n, err

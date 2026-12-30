@@ -283,22 +283,19 @@ func TestFlowPanic(t *testing.T) {
 	require.Equal(t, []int{2}, log.sizes())
 }
 
-// TestFlowKeepsNothing: the queue keeps no payload that has been delivered, not the memory of a
-// long batch, and nothing at all while nobody observes the packets.
+// TestFlowKeepsNothing: the queue keeps no payload that has been delivered, nor the memory of a
+// batch, and nothing at all while nobody observes the packets.
 func TestFlowKeepsNothing(t *testing.T) {
 	f := flowOf(func(int) {})
 	f.redacts = true
 	f.s.hooks.Redact = func(string, bool, internal.PacketInfo, []byte) []byte { return nil }
-	for range 3 {
-		f.put(packet.MESSAGE, 1, 2, 3, 4, 5)
-		f.deliver(true)
-		for _, p := range f.waiting[:cap(f.waiting)] {
-			require.Nil(t, p.payload)
-		}
-	}
-	f.put(packet.MESSAGE, make([]int, 1000)...)
+	f.put(packet.MESSAGE, 1, 2, 3, 4, 5)
+	put := f.waiting
 	f.deliver(true)
 	require.Nil(t, f.waiting)
+	for _, p := range append(put, f.alone[0]) {
+		require.Nil(t, p.payload)
+	}
 
 	conn := newPeerConn()
 	level := new(slog.LevelVar)
