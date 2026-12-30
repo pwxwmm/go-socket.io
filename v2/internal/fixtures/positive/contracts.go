@@ -65,8 +65,36 @@ func ComposeContracts(l *slog.Logger) sio.Options {
 	})
 	return sio.Options{
 		Logger: l, Adapter: externaladapter.New, Hooks: sio.ChainHooks(SocketHooks, sio.LoggingHooks(l)),
-		Engine: engineio.Options{Logger: l, Hooks: engineio.ChainHooks(EngineHooks, engineio.LoggingHooks(l)), PayloadPreviewBytes: 128},
+		Engine: engineio.Options{
+			Logger: l, Hooks: engineio.ChainHooks(EngineHooks, engineio.LoggingHooks(l)),
+			PayloadPreviewBytes: 128, PayloadRedactor: RedactMessages,
+		},
 	}
+}
+
+// RedactMessages is an engineio.PayloadRedactor that shows the first bytes of the control packets.
+func RedactMessages(p engineio.PacketPayload) []byte {
+	assertType[engineio.PacketPayload](engineio.PacketPayload{SID: p.SID, Direction: engineio.DirectionIn, Type: p.Type, Frame: p.Frame, Payload: p.Payload})
+	if p.Type == packet.MESSAGE || p.Direction == engineio.DirectionOut {
+		return nil
+	}
+	return p.Payload
+}
+
+// Observed maps what the hooks get to the label of a metric.
+func Observed(d engineio.Direction, upgrade error, reason string) string {
+	switch engineio.UpgradeResult(upgrade) {
+	case engineio.UpgradeResultOK, engineio.UpgradeResultTimeout, engineio.UpgradeResultRejected,
+		engineio.UpgradeResultClosed, engineio.UpgradeResultError:
+	}
+	switch reason {
+	case engineio.RejectBadEIO, engineio.RejectBadTransport, engineio.RejectChecker, engineio.RejectUnknownSID,
+		engineio.RejectBadHandshakeMethod, engineio.RejectAccept, engineio.RejectNoHijacker, engineio.RejectInit,
+		engineio.RejectBadUpgrade, engineio.RejectBadMethod, engineio.RejectFlush, engineio.RejectFlushAgain,
+		engineio.RejectContentType, engineio.RejectTooLarge, engineio.RejectPost:
+		return reason
+	}
+	return d.String()
 }
 
 // Lifecycle covers the optional interfaces of an engineio.Conn.

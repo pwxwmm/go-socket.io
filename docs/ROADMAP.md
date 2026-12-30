@@ -1831,6 +1831,7 @@ records not emitted by v1, with these keys:
 
 | Layer | Message | Level | Keys |
 | --- | --- | --- | --- |
+| engineio | `engineio: handshake start`, `engineio: handshake end` | TRACE | `sid`, `transport`, `remote_addr`, `result`, `duration`, `err` |
 | engineio | `engineio: upgrade start`, `engineio: upgrade end` | DEBUG | `sid`, `from`, `to`, `err` |
 | engineio | `engineio: packet` | TRACE | `sid`, `dir` (`in`, `out`), `pkt_type`, `frame`, `bytes`, `payload` |
 | engineio | `engineio: ping`, `engineio: pong` | TRACE | `sid` |
