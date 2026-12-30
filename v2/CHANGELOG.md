@@ -26,7 +26,8 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   and leaves the session open. An inbound packet over
   `MaxEventBytes` or `MaxAttachments`, an attachment that is late by `AttachmentTimeout`, a
   malformed packet and one that the state of its namespace does not admit close the session
-  with `parse error`.
+  with `parse error`. `Engine.MaxPayload` applies first: a message over it ends the session
+  with the reason of the transport (`docs/V2_PROTOCOL.md`).
 - `Server.Shutdown` sends what is queued until its deadline, closes the sessions without a
   DISCONNECT and answers new handshakes with 503; `Server.Close` discards the queues.
 - `NewServer`, `Server.Namespace`, `Server.Shutdown` and `Server.Close` have a body for

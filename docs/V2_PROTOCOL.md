@@ -343,8 +343,10 @@ Differences from the Node server:
   23 of 75 runs, and 50 and 25 of 75 after an upgrade. Over polling, where both arrive in one
   request, it closed the session in 75 of 75.
 - A DISCONNECT from the client that meets a socket which the server has begun to end closes
-  the session, as one for a namespace that is not connected does. A client that called
-  `disconnect()` and `connect()` in that moment reconnects.
+  the session, as one for a namespace that is not connected does. The other namespaces of the
+  client reconnect. A client that called `disconnect()` and `connect()` on the namespace in
+  that moment has usually read the server's DISCONNECT by then: the namespace stays
+  disconnected with `io server disconnect`, as with Node. Otherwise it reconnects too.
 - The order of the answers to CONNECTs for different namespaces is not a contract. The server
   answers in the order of arrival; Node can send a CONNECT_ERROR before an earlier ack.
 - There is no `connectTimeout`: a session that joins no namespace is kept while its
@@ -381,8 +383,9 @@ Differences from the Node server:
   sends it first, so its client still reads, for example, a CONNECT_ERROR that the violation
   follows. Node gives `forced close`; over polling with no poll waiting it gives `forced
   close` for a malformed packet when the next poll arrives, and `forced server close` for a
-  CONNECT for a connected namespace and a DISCONNECT for one that is not. For a message over
-  `maxHttpBufferSize` it gives `transport error`, and none for a session without a socket.
+  CONNECT for a connected namespace, a DISCONNECT for one that is not and a CONNECT_ERROR.
+  For a message over `maxHttpBufferSize` it gives `transport error`, and none for a session
+  without a socket.
 
 ## Protocol changes from v1: Engine.IO v4 and Socket.IO v5
 

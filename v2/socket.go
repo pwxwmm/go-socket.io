@@ -150,11 +150,11 @@ func (s *Socket) Disconnect() error {
 // parser.ErrInvalid. A nil error means that the packet is queued, not that the client has
 // received it.
 //
-// The error matches ErrSocketClosed once the socket has ended, the error of ctx when ctx has
-// ended, ErrMessageTooLarge or ErrTooManyAttachments past the limits of Options, which leaves
-// the session open, and ErrWriteBufferFull when the packet does not fit in the outbound queue of the session. The
-// last closes the session with all its sockets and discards the queue; of the calls that
-// meet the full queue one gets that error and the others ErrSocketClosed.
+// The error matches ErrSocketClosed once the socket has ended and the error of ctx when ctx
+// has ended. ErrMessageTooLarge and ErrTooManyAttachments report a packet past the limits of
+// Options; the session stays open. ErrWriteBufferFull reports a packet that does not fit in
+// the outbound queue: it closes the session with all its sockets and discards the queue. Of
+// the calls that meet the full queue one gets that error and the others ErrSocketClosed.
 func (s *Socket) SendPacket(ctx context.Context, p parser.Packet) error {
 	if !s.Connected() {
 		return ErrSocketClosed
