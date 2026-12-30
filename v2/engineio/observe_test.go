@@ -349,11 +349,12 @@ func TestHandshakeEndsExactlyOnce(t *testing.T) {
 				assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 			case "recorder", "ended", "cancelled":
 				r := httptest.NewRequest(http.MethodGet, "/?"+tc.query, nil)
-				if tc.method == "ended" {
+				switch tc.method {
+				case "ended":
 					ctx, cancel := context.WithDeadline(t.Context(), time.Unix(1, 0))
 					defer cancel()
 					r = r.WithContext(ctx)
-				} else if tc.method == "cancelled" {
+				case "cancelled":
 					ctx, cancel := context.WithCancel(t.Context())
 					cancel()
 					r = r.WithContext(ctx)
