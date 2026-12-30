@@ -205,10 +205,14 @@ func TestRefusedUpgradeFreesSession(t *testing.T) {
 func TestHooksCopied(t *testing.T) {
 	var log hookLog
 	hooks := log.hooks()
-	f := newGuardFixture(t, &engineio.Options{Hooks: hooks})
+	f := newGuardFixture(t, &engineio.Options{Hooks: hooks, PingInterval: time.Millisecond})
 	*hooks = engineio.Hooks{}
-	require.NoError(t, f.openPolling(t).Close())
-	require.Len(t, log.find("HandshakeStart", "HandshakeEnd", "SessionOpen", "SessionClose", "PacketWrite"), 5)
+	_, err := f.dial(t, "", nil)
+	require.NoError(t, err)
+	log.wait(t, "PingSent", 1)
+	require.NoError(t, f.accept(t).Close())
+	require.Len(t, log.find("HandshakeStart", "HandshakeEnd", "SessionOpen", "SessionClose"), 4)
+	require.NotEmpty(t, log.find("PacketWrite"))
 }
 
 // appPolling is polling with its connections in a type of the application.
