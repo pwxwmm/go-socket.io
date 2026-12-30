@@ -1525,6 +1525,9 @@ func TestConnectNoAnswer(t *testing.T) {
 			f.idle()
 			left.none(t)
 			require.Equal(t, "closed", p.next(), "the client got an answer")
+			s.mu.Lock()
+			require.False(t, s.acked, "no ack was queued")
+			s.mu.Unlock()
 		}
 	})
 
