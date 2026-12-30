@@ -23,7 +23,11 @@ func init() {
 	internal.Open = func(s io.Closer, hs internal.Handshake) error { return s.(*Session).open(hs) }
 	internal.Abort = func(s io.Closer, err error) { s.(*Session).abort(err) }
 	internal.RequestEnded = func(s io.Closer) { s.(*Session).requestEnded() }
-	internal.StartUpgrade = func(s io.Closer, to string) bool { return s.(*Session).startUpgrade(to) }
+	internal.StartUpgrade = func(c io.Closer, to string) bool {
+		s := c.(*Session)
+		s.started = s.startUpgrade(to)
+		return s.started
+	}
 	internal.EndUpgrade = func(s io.Closer, err error) { s.(*Session).endUpgrade(err) }
 }
 

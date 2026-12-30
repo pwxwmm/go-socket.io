@@ -58,6 +58,7 @@ type Session struct {
 	first     sink                 // of the connection that opened the session
 	in, out   atomic.Pointer[flow] // nil until something observes the packets
 	up        *upgradeStep         // guarded by the step
+	started   bool                 // the server, which reserves the upgrades, starts them before Upgrade
 	inside    context.Context      // of the SessionOpen hook, once isOpen is set
 	isOpen    atomic.Bool
 	openTaken atomic.Bool // the connection has given open the writer of the OPEN packet
@@ -750,9 +751,9 @@ func (s *Session) setDeadline() error {
 	return s.conn.SetReadDeadline(deadline)
 }
 
-// upgrading runs an upgrade between its hooks. Only engineio.Server has started it already.
+// upgrading runs an upgrade between its hooks.
 func (s *Session) upgrading(t string, conn transport.Conn) {
-	if s.up == nil && !s.startUpgrade(t) {
+	if !s.started && !s.startUpgrade(t) {
 		if err := conn.Close(); err != nil {
 			s.logger().DebugContext(s.LifetimeContext(), "engineio: close connection failed", "err", err)
 		}
