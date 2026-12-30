@@ -262,3 +262,11 @@ func TestDialOpenFirstPollAfterOpenResponse(t *testing.T) {
 		should.Equal(want, string(b))
 	}
 }
+
+// TestDialInvalidURL: Dial returns no connection with its error, not one that is a nil
+// pointer. The caller of a transport that wraps polling closes the connection it gets.
+func TestDialInvalidURL(t *testing.T) {
+	conn, err := Default.Dial(&url.URL{Scheme: "http", Host: "bad host"}, nil)
+	require.Error(t, err)
+	require.True(t, conn == nil)
+}

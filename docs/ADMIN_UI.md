@@ -86,8 +86,8 @@ Engine.IO MESSAGE packets with a non-empty payload; bytes exclude the packet typ
 `reason` of `socket_disconnected` is the disconnect reason of ROADMAP 2.3 (*Disconnect
 reasons*), and the `subType` of `rawDisconnection` is the Engine.IO close reason of the
 session. A client that closes its websocket connection, or whose connection is lost, gives
-`transport close` in both, as in the fixtures; the same section of the ROADMAP has the rule
-for every end of a websocket connection. `connect timeout` does not occur, because it ends
+`transport close` in both, as in the fixtures; [V2_PROTOCOL.md](V2_PROTOCOL.md), *End of a
+websocket connection*, has the rule for every such end. `connect timeout` does not occur, because it ends
 sockets whose CONNECT was not acknowledged, and these are not reported.
 
 Counting starts when the module admits the first admin client and stops when the last one

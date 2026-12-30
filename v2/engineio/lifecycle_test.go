@@ -84,7 +84,7 @@ func TestCloseReason(t *testing.T) {
 	requireReason := func(t *testing.T, f *guardFixture, conn engineio.Conn, want string) {
 		t.Helper()
 		require.Equal(t, want, conn.(engineio.Lifecycle).CloseReason())
-		closes := f.rec.Find("engineio: session close")
+		closes := f.rec.Wait(t, "engineio: session close")
 		require.Len(t, closes, 1)
 		require.Equal(t, want, closes[0]["reason"])
 	}

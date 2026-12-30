@@ -1,14 +1,19 @@
 // Package logger holds the log level control shared by every package of the
-// library and the fallback logger for packages that cannot reach
-// engineio.Options.Logger.
+// library, the rules for its records, and Log, the logger of an instance
+// without a logger of its own.
 //
 // # Variables
 //
-// Log is the fallback logger: the parser, the transports, engineio/packet and
-// the client dialer log through it, and it writes to whatever slog.Default()
-// is when a record is logged. Level is the library log level described below.
-// To route library records, pass a logger as engineio.Options.Logger or call
+// Log writes to whatever slog.Default() is when a record is logged. Level is the
+// library log level described below. To route library records, pass a logger as
+// engineio.Options.Logger or as Logger of the engineio/client Dialer, or call
 // slog.SetDefault; assigning Log bypasses Wrap.
+//
+// The records of an Engine.IO server, its sessions and its polling connections
+// go to the logger of the server, and those of a dial and the client it returns
+// to the logger of the Dialer. A polling connection that a transport of the
+// application returns inside a type of its own is not recognized and keeps Log.
+// The websocket transport and the packet codec log nothing: they return errors.
 //
 // # Runtime level
 //
@@ -23,8 +28,46 @@
 // without the variable; Level.Set(LevelUnset) hands the decision back to the
 // application's handler.
 //
-// engineio.Options.Logger chooses where records go; it never chooses the
-// level. Every logger the library uses is passed through Wrap.
+// The logger of an instance chooses where records go; it never chooses the
+// level. Every logger the library uses is passed through Wrap, which keeps its
+// handler, attributes and groups.
+//
+// # Handlers
+//
+// A log handler is code of the application. The engineio packages call it on the
+// goroutine that has the record, without a lock, so it can close the server,
+// session or client whose record it handles, and write to a session, where a write
+// on polling waits for the next poll of the client. It must not write to a client:
+// a polling client can have the record on the goroutine that sends its writes, and
+// such a write ends only with the client. A handler that blocks holds its goroutine
+// and what waits for it, never another session:
+//
+//   - the caller that closes a session, or the timer that does, of a ping timeout
+//     or of a PING that cannot be written: the session close record, written after
+//     the connection is closed. For a session that Accept has not returned the
+//     caller is Server.Close, or an Accept or a handshake that finds the server closed
+//   - the reader of a session or client, inside NextReader: a session close that the
+//     reader finds first and failures to close a reader or a connection
+//   - the HTTP request: a rejected request, a failed POST or poll response; the
+//     request does not end before the handler returns
+//   - the handshake of a session: the session open record; Accept returns the
+//     session after it, and the session can be closed meanwhile
+//   - the goroutines of an upgrade, and those of the polling client that send its
+//     requests: failures of either
+//   - the caller that closes a client, the timer of a client that gets no PING, and
+//     the goroutine that ends a polling client for its reader: a failure to close the
+//     connection or to send the CLOSE packet
+//   - the caller of Dial: a failed dial
+//
+// WithAttrs and WithGroup of a handler are called without a lock too, for a new
+// session and, before it leaves its old transport, for an upgraded one. One that
+// blocks there until the time for the upgrade is over fails the upgrade.
+//
+// The session close record follows the session open record: when a session is closed
+// while its open record is written, the handshake writes the close record too. A call
+// that closes a session otherwise returns after the close record; another Close, or a
+// NextReader that fails because of that close, can return before it. The record of a
+// failed request of a polling client can follow the return of Dial or NextReader.
 //
 // # Levels
 //
@@ -62,7 +105,32 @@
 //   - type: the packet type
 //   - value: an invalid setting, such as SOCKETIO_LOG_LEVEL
 //
-// No record carries packet payloads.
+// In every record logged through Log or a Wrap logger, a string value, or the
+// text of an error value, longer than 1024 bytes is cut at a UTF-8 boundary to
+// at most 1024 bytes ending in "...", at the top level and inside groups; a cut
+// error reaches the handler as a string, and an error whose Error method panics
+// reaches it unchanged.
+//
+// # Content
+//
+// The library logs no packet payload, header, cookie or query of a request; only err
+// can quote a part of one, as described below. The user information, query and
+// fragment of a URL are left out of err in the records of a client, and the record of
+// a URL given to Dial that does not parse has no detail. The error of a redirect to a
+// URL that does not parse can quote a part of the user information in that URL.
+//
+// Text that a peer or the application chose can appear in transport, which holds the
+// name as the client sent it for a request rejected because of its transport or
+// protocol version; in remote_addr; and in err. An error can quote the fragment of a
+// payload or of a header that does not parse, such as a number of the OPEN packet or a
+// header line without a colon; the reason of a websocket close frame; the status line
+// of a server that refuses a client; names in its TLS certificate; and whatever the
+// error of a RequestChecker or of a transport of the application says.
+//
+// sid is a correlation key. While a session is open on polling, whoever knows its sid
+// can read and send for it, and upgrade it, unless a RequestChecker prevents that.
+// Protect logs accordingly. The library puts no other credential of a session in a
+// record.
 package logger
 
 import (
@@ -71,6 +139,7 @@ import (
 	"math"
 	"os"
 	"strings"
+	"unicode/utf8"
 )
 
 // EnvLevel is the name of the environment variable that sets Level.
@@ -79,6 +148,10 @@ const EnvLevel = "SOCKETIO_LOG_LEVEL"
 // LevelTrace is below slog.LevelDebug. Handlers render it as "DEBUG-4" unless
 // they use ReplaceAttr.
 const LevelTrace = slog.LevelDebug - 4
+
+// maxValueBytes bounds the text of a string or error attribute value of a
+// record logged through Log or a Wrap logger (see the package documentation).
+const maxValueBytes = 1024
 
 // LevelUnset is the value of Level while no override is active: the
 // application's handler decides what is enabled.
@@ -91,10 +164,9 @@ var Level = new(slog.LevelVar)
 
 func overrideOn() bool { return Level.Level() != LevelUnset }
 
-// Log is the fallback logger for packages without access to
-// engineio.Options: the parser, the transports, engineio/packet and the client
-// dialer. It writes to whatever slog.Default() is when a record is logged, so
-// an application's later slog.SetDefault applies to it.
+// Log is the fallback logger of an instance without a logger. It writes to
+// whatever slog.Default() is when a record is logged, so an application's later
+// slog.SetDefault applies to it.
 var Log = slog.New(&levelHandler{next: &defaultHandler{}})
 
 func init() {
@@ -140,7 +212,8 @@ func ReplaceAttr(_ []string, a slog.Attr) slog.Attr {
 
 // Wrap returns a logger over l's handler whose Enabled follows Level while
 // Level is not LevelUnset, whether it was set by SOCKETIO_LOG_LEVEL or by
-// Level.Set, and l's handler otherwise. A nil l means Log, which follows
+// Level.Set, and l's handler otherwise. The logger bounds the values of its
+// records as the package documentation describes. A nil l means Log, which follows
 // slog.Default() at log time. Wrapping an already wrapped logger returns it
 // unchanged.
 func Wrap(l *slog.Logger) *slog.Logger {
@@ -166,12 +239,92 @@ func (h *levelHandler) Enabled(ctx context.Context, lvl slog.Level) bool {
 
 // Handle forwards unconditionally: Enabled has already decided, and the
 // application's handler level must not hide library records under override.
+// Values longer than maxValueBytes are cut first.
 func (h *levelHandler) Handle(ctx context.Context, r slog.Record) error {
+	long := false
+	r.Attrs(func(a slog.Attr) bool {
+		_, long = boundAttr(a)
+		return !long
+	})
+	if long {
+		bounded := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
+		r.Attrs(func(a slog.Attr) bool {
+			a, _ = boundAttr(a)
+			bounded.AddAttrs(a)
+			return true
+		})
+		r = bounded
+	}
 	return h.next.Handle(ctx, r)
 }
 
 func (h *levelHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	attrs, _ = boundAttrs(attrs)
 	return &levelHandler{next: h.next.WithAttrs(attrs)}
+}
+
+// boundAttrs returns attrs, or a copy with each value bounded by boundAttr, and
+// whether it bounded anything.
+func boundAttrs(attrs []slog.Attr) ([]slog.Attr, bool) {
+	var out []slog.Attr
+	for i, a := range attrs {
+		if b, cut := boundAttr(a); cut {
+			if out == nil {
+				out = append([]slog.Attr(nil), attrs...)
+			}
+			out[i] = b
+		}
+	}
+	if out == nil {
+		return attrs, false
+	}
+	return out, true
+}
+
+// boundAttr returns a with a string value, or the text of an error value, longer than
+// maxValueBytes replaced by a string of that length ending in "..."; groups are bounded
+// member by member. It reports whether it replaced anything.
+func boundAttr(a slog.Attr) (slog.Attr, bool) {
+	v := a.Value.Resolve()
+	switch v.Kind() {
+	case slog.KindString:
+		if s := v.String(); len(s) > maxValueBytes {
+			return slog.String(a.Key, cut(s)), true
+		}
+	case slog.KindAny:
+		if err, ok := v.Any().(error); ok {
+			if s, ok := errorText(err); ok && len(s) > maxValueBytes {
+				return slog.String(a.Key, cut(s)), true
+			}
+		}
+	case slog.KindGroup:
+		if group, cut := boundAttrs(v.Group()); cut {
+			return slog.Attr{Key: a.Key, Value: slog.GroupValue(group...)}, true
+		}
+	}
+	return a, false
+}
+
+// errorText returns the text of err, or false if its Error method panics, as that of a
+// nil pointer receiver does; the handler then formats the value as it would unwrapped.
+func errorText(err error) (s string, ok bool) {
+	defer func() {
+		if recover() != nil {
+			s, ok = "", false
+		}
+	}()
+	return err.Error(), true
+}
+
+// cut returns the first bytes of s, at a UTF-8 boundary, followed by "...", in at most
+// maxValueBytes bytes.
+func cut(s string) string {
+	const ellipsis = "..."
+	n := maxValueBytes - len(ellipsis)
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + ellipsis
 }
 
 func (h *levelHandler) WithGroup(name string) slog.Handler {

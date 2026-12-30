@@ -321,7 +321,7 @@ func FuzzUpgradeSequence(f *testing.F) {
 		if upgraded && s.Transport() != "websocket" {
 			t.Fatalf("the completed upgrade ends on %s", s.Transport())
 		}
-		if got := rec.Find("engineio: session close"); len(got) != 1 {
+		if got := rec.Wait(t, "engineio: session close"); len(got) != 1 {
 			t.Fatalf("%d close records", len(got))
 		}
 		for {

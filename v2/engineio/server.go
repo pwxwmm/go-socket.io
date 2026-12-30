@@ -70,12 +70,12 @@ func NewServer(opts *Options) *Server {
 
 // Close closes server. Accept returns io.EOF from then on. Every session not yet
 // returned by Accept, and every session whose handshake completes later, is closed
-// and removed; sessions already accepted stay open.
+// and removed; sessions already accepted stay open. Close can be called several times,
+// also at the same time: a call that finds another one at work on the waiting session
+// does not wait for it.
 func (s *Server) Close() error {
-	s.closeOnce.Do(func() {
-		close(s.closed)
-		s.dropUnaccepted()
-	})
+	s.closeOnce.Do(func() { close(s.closed) })
+	s.dropUnaccepted() // logs, so not inside closeOnce: a handler can call Close
 	return nil
 }
 
@@ -92,7 +92,7 @@ func (s *Server) Accept() (Conn, error) {
 	return nil, io.EOF
 }
 
-// dropUnaccepted closes the session waiting in the hand-off buffer, if any.
+// dropUnaccepted removes and closes the session waiting in the hand-off buffer, if any.
 func (s *Server) dropUnaccepted() {
 	select {
 	case c := <-s.connChan:
@@ -102,8 +102,8 @@ func (s *Server) dropUnaccepted() {
 }
 
 func (s *Server) drop(c *session.Session) {
+	s.sessions.Remove(c.ID()) // first: Shutdown calls the log handler, which can block
 	_ = internal.Shutdown(c)
-	s.sessions.Remove(c.ID())
 }
 
 func isClosed(ch <-chan struct{}) bool {
@@ -170,6 +170,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.acceptFailed(w, r, reqTransport, err, "transport accept err: ")
 			return
 		}
+		internal.SetLogger(transportConn, s.log)
 		if r.Method == http.MethodOptions {
 			if handler, ok := transportConn.(http.Handler); ok {
 				handler.ServeHTTP(w, r)
@@ -223,6 +224,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	internal.SetLogger(transportConn, s.log)
 	reqSession.Upgrade(reqTransport, transportConn)
 
 	if handler, ok := transportConn.(http.Handler); ok {
@@ -375,10 +377,14 @@ func (s *Server) acceptFailed(w http.ResponseWriter, r *http.Request, reqTranspo
 // reject logs a request ServeHTTP rejects or a failed session initialisation: at DEBUG
 // for an unknown sid, at WARN otherwise.
 func (s *Server) reject(transport, addr, reason string, err error) {
-	level, args := slog.LevelWarn, []any{"transport", transport, "remote_addr", addr, "reason", reason}
+	level := slog.LevelWarn
 	if reason == "unknown sid" {
 		level = slog.LevelDebug
 	}
+	if !s.log.Enabled(context.Background(), level) {
+		return
+	}
+	args := []any{"transport", transport, "remote_addr", addr, "reason", reason}
 	if err != nil {
 		args = append(args, "err", err)
 	}

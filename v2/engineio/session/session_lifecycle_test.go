@@ -400,7 +400,7 @@ func TestSessionReadSurvivesUpgrade(t *testing.T) {
 	<-old.entered
 
 	next := &scriptConn{reads: []scriptedPacket{{ft: frame.String, pt: packet.MESSAGE, data: "after upgrade"}}}
-	s.switchTransport("websocket", next)
+	switchTo(s, next)
 	require.NoError(t, old.Close())
 
 	select {
@@ -430,7 +430,7 @@ func TestSessionWriteSurvivesUpgrade(t *testing.T) {
 	<-old.entered
 
 	next := &scriptConn{}
-	s.switchTransport("websocket", next)
+	switchTo(s, next)
 	require.NoError(t, old.Close())
 
 	select {
@@ -491,7 +491,7 @@ func TestSessionClosedBeforeUpgradeCompletes(t *testing.T) {
 
 			require.NoError(t, s.Close())
 			next := &scriptConn{reads: []scriptedPacket{{ft: frame.String, pt: packet.MESSAGE, data: "late"}}}
-			s.switchTransport("websocket", next)
+			switchTo(s, next)
 			close(old.release)
 
 			select {

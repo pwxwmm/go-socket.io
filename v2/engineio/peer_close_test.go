@@ -195,7 +195,7 @@ func TestPeerClose(t *testing.T) {
 					t.Fatal("the session is still open")
 				}
 				require.Equal(t, tc.reason, conn.(engineio.Lifecycle).CloseReason())
-				closes := f.rec.Find("engineio: session close")
+				closes := f.rec.Wait(t, "engineio: session close")
 				require.Len(t, closes, 1)
 				require.Equal(t, tc.reason, closes[0]["reason"])
 				require.Equal(t, "websocket", closes[0]["transport"])

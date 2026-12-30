@@ -191,7 +191,7 @@ func waitErr(t *testing.T, errs <-chan error) error {
 // closeRecord returns the only "engineio: session close" record.
 func closeRecord(t *testing.T, rec *logtest.Recorder) map[string]string {
 	t.Helper()
-	got := rec.Find("engineio: session close")
+	got := rec.Wait(t, "engineio: session close")
 	require.Len(t, got, 1)
 	return got[0]
 }

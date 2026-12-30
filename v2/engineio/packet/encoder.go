@@ -1,10 +1,10 @@
 package packet
 
 import (
+	"errors"
 	"io"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
-	"github.com/sshaplygin/go-socket.io/v2/logger"
 )
 
 // FrameWriter is the writer which supports framing.
@@ -22,6 +22,8 @@ func NewEncoder(w FrameWriter) *Encoder {
 	}
 }
 
+// NextWriter returns a writer for the data of one packet. When the type byte cannot be
+// written, the error joins the failure of the write and that of closing the frame.
 func (e *Encoder) NextWriter(ft frame.Type, pt Type) (io.WriteCloser, error) {
 	w, err := e.w.NextWriter(ft)
 	if err != nil {
@@ -37,7 +39,7 @@ func (e *Encoder) NextWriter(ft frame.Type, pt Type) (io.WriteCloser, error) {
 
 	if _, err := w.Write(b[:]); err != nil {
 		if closeErr := w.Close(); closeErr != nil {
-			logger.Log.Debug("engineio: close writer failed", "err", closeErr)
+			err = errors.Join(err, closeErr)
 		}
 
 		return nil, err

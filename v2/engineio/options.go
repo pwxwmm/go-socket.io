@@ -65,12 +65,13 @@ type Options struct {
 	RequestChecker CheckerFunc
 	ConnInitor     ConnInitorFunc
 
-	// Logger receives errors and diagnostics from the server and the sessions
-	// it creates. nil means logger.Log. It chooses the sink only: logger.Level
-	// decides what is enabled while it is not logger.LevelUnset (set from
-	// SOCKETIO_LOG_LEVEL or by logger.Level.Set), the handler otherwise.
-	// Transports, the parser, the packet codec and the client dialer do not
-	// have access to Options and keep using logger.Log.
+	// Logger receives the records of the server, its sessions and its polling
+	// connections. nil means logger.Log, which writes to the slog.Default() of the time
+	// of the record. It chooses the sink only: logger.Level decides what is enabled
+	// while it is not logger.LevelUnset (set from SOCKETIO_LOG_LEVEL or by
+	// logger.Level.Set), the handler otherwise. The Transports are not changed, so
+	// servers can share them. Package logger says on which goroutines a handler runs,
+	// what a record can hold, and which connections keep logger.Log.
 	Logger *slog.Logger
 
 	// WriteBufferSize was the number of outbound socket.io packets each connection of

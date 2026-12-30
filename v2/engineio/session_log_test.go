@@ -204,7 +204,7 @@ func TestSessionCloseRecord(t *testing.T) {
 				t.Cleanup(func() { _ = cl.Close() })
 
 				tc.run(t, f)
-				closes := rec.Find("engineio: session close")
+				closes := rec.Wait(t, "engineio: session close")
 				require.Len(t, closes, 1)
 				m := closes[0]
 				require.Equal(t, tc.reason, m["reason"])

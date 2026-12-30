@@ -53,9 +53,11 @@ type Session struct {
 	lifetime  context.Context
 	handshake HandshakeRequest
 
-	upgradeLocker sync.RWMutex // guards conn, transport, closed, opened, the upgrade and heartbeat fields
-	closed        bool         // set by Close; a closed session is never upgraded
-	opened        time.Time    // set by InitSession; a session never opened logs no close
+	upgradeLocker sync.RWMutex  // guards conn, transport, closed, opened, the upgrade and heartbeat fields
+	closed        bool          // set by Close; a closed session is never upgraded
+	opened        time.Time     // set by InitSession; a session never opened logs no close
+	opening       bool          // InitSession writes the open record; it then writes the close record too
+	lasted        time.Duration // set by Close: how long the session was open
 
 	// The heartbeat of Engine.IO v4, started by InitSession and stopped by Close. The
 	// server sends PING when pingTimer fires and arms pongTimer, which closes the
@@ -154,19 +156,17 @@ func (s *Session) Close() error {
 	return s.close(reasonForcedClose)
 }
 
-// close closes the session once and logs its close record. The record is logged
-// under the lock, so a concurrent close, such as one of the ping timeout racing one
-// of the reader, returns only after it.
+// close closes the session. The first call logs the close record, after it has closed the
+// connection and without the lock, because a log handler is application code: it can block, or
+// call Close. A concurrent close, such as one of the reader racing one of the ping timeout,
+// can therefore return before the record is written.
 func (s *Session) close(reason string) error {
 	s.observe(reason, nil)
 	s.upgradeLocker.Lock()
+	record := false
 	if !s.closed && !s.opened.IsZero() {
-		c := s.cause.Load()
-		args := []any{"reason", c.reason, slog.Duration("duration", time.Since(s.opened))}
-		if c.err != nil {
-			args = append(args, "err", c.err)
-		}
-		s.logger().Debug("engineio: session close", args...)
+		s.lasted = time.Since(s.opened)
+		record = !s.opening
 	}
 	s.closed = true
 	conn, candidate := s.conn, s.candidate
@@ -178,12 +178,32 @@ func (s *Session) close(reason string) error {
 	s.upgradeLocker.Unlock()
 
 	// An upgrade waiting on its connection ends with it, without switching.
+	var candidateErr error
 	if candidate != nil {
-		if err := candidate.Close(); err != nil {
-			s.logger().Debug("engineio: close connection failed", "err", err)
-		}
+		candidateErr = candidate.Close()
 	}
-	return conn.Close()
+	err := conn.Close()
+	if record {
+		s.logClose()
+	}
+	if candidateErr != nil {
+		s.logger().Debug("engineio: close connection failed", "err", candidateErr)
+	}
+	return err
+}
+
+// logClose writes the close record of a closed session. The caller does not hold the lock.
+func (s *Session) logClose() {
+	log := s.logger()
+	if !log.Enabled(context.Background(), slog.LevelDebug) {
+		return
+	}
+	c := s.cause.Load()
+	args := []any{"reason", c.reason, slog.Duration("duration", s.lasted)}
+	if c.err != nil {
+		args = append(args, "err", c.err)
+	}
+	log.Debug("engineio: session close", args...)
 }
 
 // observe records reason as the close cause unless one was observed before.
@@ -474,16 +494,35 @@ func (s *Session) InitSession() error {
 		return err
 	}
 
-	// The open record is logged under the lock: close reads opened under it, so a
-	// concurrent close cannot log the session's close record before its open record.
 	s.upgradeLocker.Lock()
-	defer s.upgradeLocker.Unlock()
-	if !s.closed {
-		s.opened = time.Now()
-		s.logger().Debug("engineio: session open", "remote_addr", fmt.Sprint(s.conn.RemoteAddr()))
-		s.pingTimer = time.AfterFunc(s.params.PingInterval, s.ping)
+	if s.closed {
+		s.upgradeLocker.Unlock()
+		return nil
+	}
+	s.opened, s.opening = time.Now(), true
+	s.pingTimer = time.AfterFunc(s.params.PingInterval, s.ping)
+	conn, log := s.conn, s.logger()
+	s.upgradeLocker.Unlock()
+
+	logOpen(log, conn)
+
+	// A close that came before the open record was written has left its record to this call,
+	// so that the two are in order.
+	s.upgradeLocker.Lock()
+	s.opening = false
+	closed := s.closed
+	s.upgradeLocker.Unlock()
+	if closed {
+		s.logClose()
 	}
 	return nil
+}
+
+// logOpen writes the open record of a session on conn.
+func logOpen(log *slog.Logger, conn transport.Conn) {
+	if log.Enabled(context.Background(), slog.LevelDebug) {
+		log.Debug("engineio: session open", "remote_addr", fmt.Sprint(conn.RemoteAddr()))
+	}
 }
 
 // writeOpen writes the OPEN packet.
@@ -758,6 +797,10 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 		return
 	}
 
+	// A handler of the application derives the logger. If it blocks, the window expires
+	// and the session stays on the old connection, which must therefore still run.
+	log := s.baseLog.With("transport", t)
+
 	// Successful upgrade, unless the window has expired: Stop fails once expire has
 	// fired. As the Node server does, pause the old connection only now: a poll still
 	// waiting is answered with NOOP and the payload stops before the session moves to
@@ -769,7 +812,7 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 	if u, ok := old.(upgrader); ok && u.Closed() {
 		return // its reader delivers what it has received and ends the session
 	}
-	if !s.switchTransport(t, conn) {
+	if !s.switchTransport(t, conn, log) {
 		return
 	}
 
@@ -819,10 +862,11 @@ func (s *Session) logger() *slog.Logger {
 	return s.log.Load()
 }
 
-// switchTransport makes conn, on transport t, the session's connection and
-// updates the logger's transport attribute. If the session has been closed,
-// conn is closed instead and switchTransport reports false.
-func (s *Session) switchTransport(t string, conn transport.Conn) bool {
+// switchTransport makes conn, on transport t, the session's connection and log,
+// baseLog with t, its logger. The caller derives log before it pauses the old
+// connection: that calls the handler. If the session has been closed, conn is
+// closed instead and switchTransport reports false.
+func (s *Session) switchTransport(t string, conn transport.Conn, log *slog.Logger) bool {
 	s.upgradeLocker.Lock()
 	if s.closed {
 		s.upgradeLocker.Unlock()
@@ -834,7 +878,7 @@ func (s *Session) switchTransport(t string, conn transport.Conn) bool {
 	s.conn = conn
 	s.transport = t
 	s.candidate = nil
-	s.log.Store(s.baseLog.With("transport", t))
+	s.log.Store(log)
 	s.upgradeLocker.Unlock()
 	return true
 }

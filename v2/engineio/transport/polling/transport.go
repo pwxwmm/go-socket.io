@@ -2,13 +2,28 @@ package polling
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"time"
 
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
+	"github.com/sshaplygin/go-socket.io/v2/logger"
 )
+
+func init() {
+	internal.SetLogger = func(conn io.Closer, log *slog.Logger) {
+		switch c := conn.(type) {
+		case *serverConn:
+			c.log = log
+		case *clientConn:
+			c.log = internal.ClientLogger(log)
+		}
+	}
+}
 
 // Transport is the transport of polling.
 type Transport struct {
@@ -75,7 +90,11 @@ func (t *Transport) Dial(u *url.URL, requestHeader http.Header) (transport.Conn,
 		client = Default.Client
 	}
 
-	return dial(client, u, requestHeader, t.MaxPayload)
+	conn, err := dial(client, u, requestHeader, t.MaxPayload)
+	if err != nil {
+		return nil, err // not the nil *clientConn, which would be a Conn that is not nil
+	}
+	return conn, nil
 }
 
 func dial(client *http.Client, url *url.URL, requestHeader http.Header, maxPayload int) (*clientConn, error) {
@@ -102,6 +121,7 @@ func dial(client *http.Client, url *url.URL, requestHeader http.Header, maxPaylo
 
 	return &clientConn{
 		Payload:    payload.New(maxPayload, maxPayload),
+		log:        internal.ClientLogger(logger.Log),
 		httpClient: client,
 		request:    *req,
 		ctx:        ctx,
