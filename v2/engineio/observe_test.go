@@ -39,6 +39,7 @@ type hookCall struct {
 	from, to string
 	p        engineio.PacketInfo
 	d        time.Duration
+	hs       any // the value of HandshakeStart, in the context of a session
 	room     int // behind the preview
 }
 
@@ -90,7 +91,7 @@ func (l *hookLog) hooks() *engineio.Hooks {
 			l.add(hookCall{name: "RequestRejected", op: ctx.Value(opKey("handshake")), result: reason, err: err})
 		},
 		SessionOpen: func(ctx context.Context, s engineio.SessionInfo) context.Context {
-			return l.start(ctx, "session", hookCall{name: "SessionOpen", s: s})
+			return l.start(ctx, "session", hookCall{name: "SessionOpen", s: s, hs: ctx.Value(opKey("handshake"))})
 		},
 		SessionClose: func(ctx context.Context, s engineio.SessionInfo, reason engineio.CloseReason, err error, d time.Duration) {
 			l.add(hookCall{name: "SessionClose", op: ctx.Value(opKey("session")), s: s, result: string(reason), err: err, d: d})
@@ -141,6 +142,7 @@ func (l *hookLog) requirePaired(t *testing.T) {
 	ends := map[string]string{"HandshakeStart": "HandshakeEnd", "SessionOpen": "SessionClose", "UpgradeStart": "UpgradeEnd"}
 	starts := map[string]string{"HandshakeEnd": "HandshakeStart", "SessionClose": "SessionOpen", "UpgradeEnd": "UpgradeStart"}
 	running, gauge := map[any]string{}, map[string]int{}
+	ok := map[any]bool{}      // the handshakes that have opened a session
 	state := map[any]string{} // by the address of the client, which a session keeps
 	for _, c := range l.find() {
 		if ends[c.name] != "" {
@@ -149,10 +151,18 @@ func (l *hookLog) requirePaired(t *testing.T) {
 		if start := starts[c.name]; start != "" {
 			require.Equal(t, start, running[c.op], "%s without a start, or a second one: %+v", c.name, c)
 			delete(running, c.op)
+			if c.name == "HandshakeEnd" && c.result == "ok" {
+				ok[c.op] = true
+			}
 		}
 		key := c.s.SID + c.s.RemoteAddr
 		switch c.name {
+		case "RequestRejected":
+			if c.op != nil {
+				require.Equal(t, "HandshakeStart", running[c.op], "the end of the handshake comes later")
+			}
 		case "SessionOpen":
+			require.True(t, ok[c.hs], "SessionOpen without the context of a handshake that has ended ok")
 			require.Empty(t, state[key])
 			state[key] = "open"
 			gauge[c.s.Transport]++
@@ -289,6 +299,7 @@ func TestHandshakeEndsExactlyOnce(t *testing.T) {
 		transport           string
 		err                 error
 		noSID               bool
+		gone                bool // the session has left the server
 	}{
 		{name: "polling", query: pollingQuery, result: "ok", transport: "polling"},
 		{name: "websocket", query: wsQuery, result: "ok", transport: "websocket"},
@@ -314,6 +325,12 @@ func TestHandshakeEndsExactlyOnce(t *testing.T) {
 			opts: &engineio.Options{RequestChecker: func(*http.Request) (http.Header, error) { panic("checker") }}},
 		{name: "panic of Accept", method: "recorder", query: appQuery, result: "accept", transport: "app", noSID: true, err: errAny,
 			opts: &engineio.Options{Transports: []transport.Transport{appTransport{func(*http.Request) (transport.Conn, error) { panic("accept") }}}}},
+		{name: "panic of ConnInitor", method: "recorder", query: pollingQuery, result: "init", transport: "polling", err: errAny, gone: true,
+			opts: &engineio.Options{ConnInitor: func(*http.Request, engineio.Conn) { panic("initor") }}},
+		{name: "request ended before OPEN", method: "ended", query: pollingQuery, result: "init", rejected: "init", transport: "polling", err: errAny},
+		{name: "request cancelled before OPEN", method: "cancelled", query: pollingQuery, result: "init", rejected: "init", transport: "polling", err: errAny},
+		{name: "request ended before OPEN of a slow checker", method: "timeout", query: pollingQuery, result: "init", rejected: "init", transport: "polling", err: errAny,
+			opts: &engineio.Options{RequestChecker: func(r *http.Request) (http.Header, error) { <-r.Context().Done(); return nil, nil }}},
 		{name: "panic of the ID generator", method: "recorder", query: pollingQuery, result: "init", transport: "polling", noSID: true, err: errAny,
 			opts: &engineio.Options{SessionIDGenerator: panickyIDs{}}},
 	} {
@@ -326,8 +343,21 @@ func TestHandshakeEndsExactlyOnce(t *testing.T) {
 			opts.Hooks = log.hooks()
 			f := newGuardFixture(t, &opts)
 			switch tc.method {
-			case "recorder":
+			case "timeout": // the server of net/http has answered, and its handler goes on
+				w := httptest.NewRecorder()
+				http.TimeoutHandler(f.srv, 10*time.Millisecond, "late").ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/?"+tc.query, nil))
+				assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+			case "recorder", "ended", "cancelled":
 				r := httptest.NewRequest(http.MethodGet, "/?"+tc.query, nil)
+				if tc.method == "ended" {
+					ctx, cancel := context.WithDeadline(t.Context(), time.Unix(1, 0))
+					defer cancel()
+					r = r.WithContext(ctx)
+				} else if tc.method == "cancelled" {
+					ctx, cancel := context.WithCancel(t.Context())
+					cancel()
+					r = r.WithContext(ctx)
+				}
 				if tc.transport == "websocket" {
 					setHandshakeHeaders(r)
 				}
@@ -379,6 +409,8 @@ func TestHandshakeEndsExactlyOnce(t *testing.T) {
 				assert.Empty(t, rejected)
 			} else {
 				assert.Equal(t, []string{tc.rejected}, rejected)
+			}
+			if tc.rejected != "" || tc.gone {
 				require.Zero(t, f.srv.Count())
 			}
 			opened := 0
@@ -412,6 +444,46 @@ func TestHandshakeEndsExactlyOnce(t *testing.T) {
 		require.Equal(t, "server shutting down", log.wait(t, "SessionClose", 1)[0].result)
 		require.Equal(t, "ok", log.find("HandshakeEnd")[0].result)
 		log.requirePaired(t)
+	})
+
+	// On websocket OPEN does not wait for ConnInitor, so the session can be open when that panics.
+	// It ends then.
+	t.Run("panic of ConnInitor on websocket", func(t *testing.T) {
+		var log hookLog
+		srv := engineio.NewServer(&engineio.Options{Hooks: log.hooks(), Logger: slog.New(slog.DiscardHandler),
+			ConnInitor: func(*http.Request, engineio.Conn) { log.wait(t, "SessionOpen", 1); panic("initor") }})
+		defer func() { _ = srv.Close() }()
+		local, remote := net.Pipe()
+		go func() { _, _ = io.Copy(io.Discard, remote) }()
+		r := httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=websocket", nil)
+		setHandshakeHeaders(r)
+		require.Panics(t, func() { srv.ServeHTTP(hijackable{httptest.NewRecorder(), local}, r) })
+		closed := log.wait(t, "SessionClose", 1)[0]
+		require.Equal(t, "transport error", closed.result)
+		require.ErrorContains(t, closed.err, "panic in application code")
+		require.Zero(t, srv.Count())
+		require.Len(t, log.find("HandshakeEnd"), 1)
+		log.requirePaired(t)
+	})
+
+	// HandshakeEnd and PongReceived tell how long it took.
+	t.Run("durations", func(t *testing.T) {
+		const slow = 20 * time.Millisecond
+		var log hookLog
+		f := newGuardFixture(t, &engineio.Options{Hooks: log.hooks(), PingInterval: time.Millisecond,
+			RequestChecker: func(*http.Request) (http.Header, error) { time.Sleep(slow); return nil, nil }})
+		ws, err := f.dial(t, "", nil)
+		require.NoError(t, err)
+		conn := f.accept(t)
+		go readMessages(conn, nil)
+		require.GreaterOrEqual(t, log.find("HandshakeEnd")[0].d, slow/2)
+		pt, _ := readPacket(t, ws)
+		require.Equal(t, packet.OPEN, pt)
+		pt, _ = readPacket(t, ws)
+		require.Equal(t, packet.PING, pt)
+		time.Sleep(slow)
+		writePacket(t, ws, packet.PONG, "")
+		require.GreaterOrEqual(t, log.wait(t, "PongReceived", 1)[0].d, slow/2)
 	})
 
 	// The second session takes the place of the first one in the server; both are open until
@@ -527,6 +599,9 @@ func TestSessionGaugeAcrossUpgrade(t *testing.T) {
 			end := log.wait(t, "UpgradeEnd", 1)[0]
 			require.Equal(t, tc.result, end.result)
 			require.Equal(t, "polling websocket", end.from+" "+end.to)
+			if tc.result != "ok" {
+				require.Equal(t, "polling", end.s.Transport)
+			}
 			switch {
 			case tc.result == "ok":
 				require.NoError(t, end.err)

@@ -21,6 +21,8 @@ import (
 func init() {
 	internal.Observe = func(s io.Closer, h *internal.SessionHooks, hs internal.Handshake) { s.(*Session).setHooks(h, hs) }
 	internal.Open = func(s io.Closer, hs internal.Handshake) error { return s.(*Session).open(hs) }
+	internal.Abort = func(s io.Closer, err error) { s.(*Session).abort(err) }
+	internal.RequestEnded = func(s io.Closer) { s.(*Session).requestEnded() }
 	internal.StartUpgrade = func(s io.Closer, to string) bool { return s.(*Session).startUpgrade(to) }
 	internal.EndUpgrade = func(s io.Closer, err error) { s.(*Session).endUpgrade(err) }
 }

@@ -32,6 +32,10 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   private copies of its polling and websocket transports, so later changes to those structs
   or to `polling.Default.CheckOrigin` do not reach the server. On websocket the limit also
   caps the messages the server writes (see WebSocket framing below).
+  A polling session is open once `OPEN` is in the answer to the request that opens it, because no
+  other request can name the session before. When that request ends first (its context is done, the
+  write fails or `ConnInitor` panics), the handshake fails and the session leaves the server;
+  no session waits for a first poll without a bound. After `OPEN` the ping timeout bounds it.
 - Heartbeat: the server sends `PING` (`2`)
   `pingInterval` after the handshake and `pingInterval` after each `PONG` (`3`), as the Node
   server does, and closes the session with reason `ping timeout` when no `PONG` arrives within

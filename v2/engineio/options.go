@@ -121,7 +121,8 @@ func (c Options) Normalize() (Options, error) {
 // CheckerFunc is function to check request.
 type CheckerFunc func(*http.Request) (http.Header, error)
 
-// ConnInitorFunc is function to do after create connection.
+// ConnInitorFunc is called on the goroutine of the request with the connection of a new session.
+// A session whose ConnInitor panics is closed; the panic goes on to the HTTP server.
 type ConnInitorFunc func(*http.Request, Conn)
 
 func (c *Options) getLogger() *slog.Logger {

@@ -54,12 +54,13 @@ type Session struct {
 	handshake HandshakeRequest
 
 	// See observe.go. hooks and first are set by setHooks before the session is shared.
-	hooks   *internal.SessionHooks
-	first   sink                 // of the connection that opened the session
-	in, out atomic.Pointer[flow] // nil until something observes the packets
-	up      *upgradeStep         // guarded by the step
-	inside  context.Context      // of the SessionOpen hook, once isOpen is set
-	isOpen  atomic.Bool
+	hooks     *internal.SessionHooks
+	first     sink                 // of the connection that opened the session
+	in, out   atomic.Pointer[flow] // nil until something observes the packets
+	up        *upgradeStep         // guarded by the step
+	inside    context.Context      // of the SessionOpen hook, once isOpen is set
+	isOpen    atomic.Bool
+	openTaken atomic.Bool // the connection has given open the writer of the OPEN packet
 
 	upgradeLocker sync.RWMutex  // guards conn, transport, closed, opened, the step, upgrade and heartbeat fields
 	closed        bool          // set by Close; a closed session is never upgraded
@@ -102,6 +103,9 @@ const (
 // errHeartbeatDirection is the error of a PING from the client: in Engine.IO v4 only
 // the server sends PING. The text is that of the Node server.
 var errHeartbeatDirection = errors.New("invalid heartbeat direction")
+
+// errRequestEnded fails a handshake whose request ended before the OPEN packet was in its answer.
+var errRequestEnded = errors.New("the request ended before the OPEN packet was sent")
 
 type closeCause struct {
 	reason string
@@ -517,7 +521,11 @@ func (s *Session) open(hs internal.Handshake) error {
 		s.lost(err) // also an error that failWrite takes for that of a message
 		closeErr := s.Close()
 		s.out.Load().deliver(false)
-		s.hooks.InitFailed(hs, s.info(), s.CloseReason(), err)
+		c := s.cause.Load()
+		if c.err != nil { // of abort, before that of the closed connection
+			err = c.err
+		}
+		s.hooks.InitFailed(hs, s.info(), c.reason, err)
 		s.endStep()
 		// The handler of a record can block: the server has removed the session by now.
 		if closeWriter != nil {
@@ -549,12 +557,32 @@ func (s *Session) open(hs internal.Handshake) error {
 	return nil
 }
 
+// abort ends the session because of err, which is not one of its connection.
+func (s *Session) abort(err error) {
+	s.observe(reasonTransportError, err)
+	if closeErr := s.Close(); closeErr != nil {
+		s.logger().DebugContext(s.LifetimeContext(), "engineio: session close failed", "err", closeErr)
+	}
+}
+
+// requestEnded aborts a session that can no longer open: the client learns the session ID from the
+// OPEN packet, and on a connection that is served by requests the first one has ended without it.
+// Once open has the writer of OPEN, the request does not end before the packet is written or
+// the connection has failed.
+func (s *Session) requestEnded() {
+	conn, _ := s.current()
+	if _, ok := conn.(Pauser); ok && !s.openTaken.Load() {
+		s.abort(errRequestEnded)
+	}
+}
+
 // writeOpen writes the OPEN packet. After a failure, closeWriter is that of the writer's Close.
 func (s *Session) writeOpen() (closeWriter, err error) {
 	w, err := s.nextWriter(frame.String, packet.OPEN)
 	if err != nil {
 		return nil, err
 	}
+	s.openTaken.Store(true)
 	if _, err := s.params.WriteTo(w); err != nil {
 		return w.Close(), err
 	}

@@ -32,3 +32,10 @@ var Observe func(session io.Closer, hooks *SessionHooks, h Handshake)
 // Open is InitSession for the handshake h of a session that has hooks. Exactly one HandshakeEnd
 // comes from it, or from InitFailed.
 var Open func(session io.Closer, h Handshake) error
+
+// Abort closes session because of err, a failure of the server, in any state.
+var Abort func(session io.Closer, err error)
+
+// RequestEnded tells session that the request which opens it has ended. It aborts a session on
+// polling whose OPEN packet was not in the answer: no other request can fetch it.
+var RequestEnded func(session io.Closer)

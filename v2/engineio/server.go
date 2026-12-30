@@ -241,8 +241,24 @@ func (s *Server) serveNew(w http.ResponseWriter, r *http.Request, hs *handshake,
 		return
 	}
 
+	returned := false
+	defer func() {
+		if !returned { // a panic of the application, which net/http can recover
+			internal.Abort(newSession, errPanicked)
+			s.forget(newSession.ID()) // unless it has been open, initFailed does this too
+		}
+	}()
 	s.connInitor(r, newSession)
 	newSession.ServeHTTP(w, r)
+	returned = true
+	internal.RequestEnded(newSession)
+}
+
+// forget removes the session with sid if it is closed. Another one can have this ID.
+func (s *Server) forget(sid string) {
+	if ses, ok := s.sessions.Get(sid); ok && internal.Closed(ses) {
+		s.sessions.Remove(sid)
+	}
 }
 
 // own gives a connection that a transport has accepted the logger and the hooks of the server.

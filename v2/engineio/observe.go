@@ -282,14 +282,14 @@ func handshakeResult(reason string, err error) string {
 
 // initFailed removes and reports a session whose OPEN packet was not written.
 func (s *Server) initFailed(hs internal.Handshake, i internal.SessionInfo, reason string, err error) {
-	if now, ok := s.sessions.Get(i.SID); ok && internal.Closed(now) { // not another one with this ID
-		s.sessions.Remove(i.SID)
-	}
+	s.forget(i.SID)
 	result := handshakeResult(RejectInit, err)
 	if c := CloseReason(reason); c != CloseTransportError && c != CloseTransportClose {
 		result = HandshakeResultClosed // the application or the server closed it meanwhile
 	}
-	s.hooks.RequestRejected(hs.Ctx, hs.Request, RejectInit, err)
+	if err != errPanicked {
+		s.hooks.RequestRejected(hs.Ctx, hs.Request, RejectInit, err)
+	}
 	s.endHandshake(hs, SessionInfo(i), result, err)
 }
 
