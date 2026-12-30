@@ -465,15 +465,18 @@ func TestConnectTask(t *testing.T) {
 	// A callback that returns because of its deadline does not win against it.
 	t.Run("return at the deadline", func(t *testing.T) {
 		f := start(t, Options{ConnectTimeout: 5 * time.Millisecond})
-		n, b := f.namespace("/"), f.namespace("/b")
+		n, b, c := f.namespace("/"), f.namespace("/b"), f.namespace("/c")
 		var opened atomic.Int32 // not when the deadline is before OnConnect
 		f.use(n, func(ctx context.Context, _ *Socket, _ json.RawMessage) error { <-ctx.Done(); return nil })
 		f.onConnect(b, func(ctx context.Context, _ *Socket) error { opened.Add(1); <-ctx.Done(); return nil })
-		left := f.onDisconnect(b)
+		f.onConnect(c, func(ctx context.Context, _ *Socket) error { <-ctx.Done(); return ctx.Err() })
+		left, cLeft := f.onDisconnect(b), f.onDisconnect(c)
 		p := f.dial(nil)
 		for range 50 {
 			p.send("0")
 			require.Equal(t, "4"+deadlineError, p.next())
+			p.send("0/c,")
+			require.Equal(t, "4/c,"+deadlineError, p.next())
 			p.send("0/b,")
 			require.Equal(t, "4/b,"+deadlineError, p.next())
 		}
@@ -483,6 +486,70 @@ func TestConnectTask(t *testing.T) {
 			require.Equal(t, "/b connect timeout", receive(t, left))
 		}
 		left.none(t)
+		cLeft.none(t) // its OnConnect returned an error
+	})
+
+	// One ConnectTimeout, which starts with the task and not with the arrival of its CONNECT,
+	// bounds the middleware and OnConnect together. Their context has the values of
+	// Socket.Context.
+	t.Run("context", func(t *testing.T) {
+		const timeout = time.Hour
+		f := start(t, Options{MaxConcurrentConnects: 1, ConnectTimeout: timeout}, func(h http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), contextKey{}, "value")))
+			})
+		})
+		h := newHold(t)
+		f.use(f.namespace("/"), h.middleware)
+		b := f.namespace("/b")
+		contexts := make(chan context.Context, 3)
+		note := func(ctx context.Context, _ *Socket, _ json.RawMessage) error { contexts <- ctx; return nil }
+		f.use(b, note, note)
+		f.onConnect(b, func(ctx context.Context, s *Socket) error { return note(ctx, s, nil) })
+		p := f.dial(nil)
+		p.send("0")
+		s := h.next()
+		p.send("0/b,")
+		f.slots(s.ses, 1, 1)
+		freed := time.Now()
+		h.let(nil)
+		var first time.Time
+		for i := range 3 {
+			ctx := receive(t, contexts)
+			require.Equal(t, "value", ctx.Value(contextKey{}))
+			deadline, ok := ctx.Deadline()
+			require.True(t, ok)
+			if i == 0 {
+				first = deadline
+			}
+			require.Equal(t, first, deadline, "callback %d", i)
+		}
+		require.False(t, first.Before(freed.Add(timeout)), "the wait for the slot counts")
+	})
+
+	// An OnDisconnect that the task runs holds the slot, as every callback of the task does.
+	t.Run("slot during OnDisconnect", func(t *testing.T) {
+		f := start(t, Options{ConnectTimeout: time.Hour})
+		n := f.namespace("/")
+		h := newHold(t)
+		f.onConnect(n, h.run)
+		slots, stacks := make(chan int, 1), make(chan string, 1)
+		require.NoError(t, n.OnDisconnect(func(_ context.Context, s *Socket, _ string) {
+			s.ses.mu.Lock()
+			slots <- len(s.ses.tasks)
+			s.ses.mu.Unlock()
+			stack := make([]byte, 1<<16)
+			stacks <- string(stack[:runtime.Stack(stack, false)])
+		}))
+		p := f.dial(nil)
+		p.send("0")
+		s := h.next()
+		p.send("1")
+		f.endedFor(s, leftFirst)
+		h.let(nil)
+		require.Equal(t, 1, receive(t, slots))
+		require.Contains(t, receive(t, stacks), "(*Socket).connect(", "the task waits for it")
+		f.settled(s.ses)
 	})
 
 	// The release and the CONNECT_ERROR are one step: while the CONNECT_ERROR waits for the
@@ -713,6 +780,24 @@ func TestConnectQueue(t *testing.T) {
 	})
 }
 
+// TestConnectRegistration: a CONNECT that waited gets the callbacks that are registered when
+// its task starts.
+func TestConnectRegistration(t *testing.T) {
+	f := start(t, Options{MaxConcurrentConnects: 1, ConnectTimeout: time.Hour})
+	h := newHold(t)
+	f.use(f.namespace("/"), h.middleware)
+	b := f.namespace("/b")
+	p := f.dial(nil)
+	p.send("0")
+	s := h.next()
+	p.send("0/b,")
+	f.slots(s.ses, 1, 1)
+	f.use(b, func(context.Context, *Socket, json.RawMessage) error { return errors.New("no") })
+	h.let(nil)
+	ackedID(t, "0", p.next())
+	require.Equal(t, `4/b,{"message":"no"}`, p.next())
+}
+
 func TestConnectReplaced(t *testing.T) {
 	// authOf returns a middleware that reports the auth of the socket and then runs h.
 	authOf := func(h *hold, got chan<- string) Middleware {
@@ -847,6 +932,78 @@ func TestConnectReplaced(t *testing.T) {
 		f.connect(p, "/free")
 		h.open()
 		f.settled(ses)
+	})
+
+	// A CONNECT that waits has ended too when the one after it is refused.
+	t.Run("refused while the first waits", func(t *testing.T) {
+		f := start(t, Options{MaxConcurrentConnects: 1, HandlerQueueBytes: 100, ConnectTimeout: time.Hour})
+		h, b := newHold(t), newHold(t)
+		f.use(f.namespace("/"), h.middleware)
+		f.use(f.namespace("/b"), b.middleware)
+		p := f.dial(nil)
+		p.send("0")
+		ses := h.next().ses
+		p.send("0/b,")
+		f.slots(ses, 1, 1)
+		p.send(`0/b,{"a":"` + strings.Repeat("x", 100) + `"}`)
+		require.Equal(t, "4/b,"+refusedError, p.next())
+		f.slots(ses, 1, 0)
+		h.let(nil)
+		ackedID(t, "0", p.next())
+		f.settled(ses)
+		require.Empty(t, b.entered)
+	})
+
+	// With as many CONNECTs waiting as the bound admits, one that replaces a waiting one
+	// needs no further place.
+	t.Run("waiting in a full queue", func(t *testing.T) {
+		f := start(t, Options{MaxConcurrentConnects: 1, ConnectTimeout: time.Hour})
+		h, got := newHold(t), make(chan string, maxWaiting+1)
+		p := f.dial(nil)
+		for i := range maxWaiting + 1 {
+			name := fmt.Sprintf("/%d", i)
+			f.use(f.namespace(name), authOf(h, got))
+			p.send("0" + name + `,{"n":1}`)
+		}
+		ses := h.next().ses
+		f.slots(ses, 1, maxWaiting)
+		last := fmt.Sprintf("0/%d,", maxWaiting)
+		p.send(last + `{"n":2}`)
+		p.send("0/none,")
+		require.Contains(t, p.next(), "Invalid namespace", "the replacement was refused")
+		h.open()
+		for i := range maxWaiting + 1 {
+			ackedID(t, fmt.Sprintf("0/%d,", i), p.next())
+			want := `{"n":1}`
+			if i == maxWaiting {
+				want = `{"n":2}`
+			}
+			require.Equal(t, want, receive(t, got))
+		}
+	})
+
+	// A replacement waits for the callbacks of the task it ended, not for the first slot that
+	// gets free.
+	t.Run("another slot gets free", func(t *testing.T) {
+		f := start(t, Options{MaxConcurrentConnects: 2, ConnectTimeout: time.Hour})
+		a, b := newHold(t), newHold(t)
+		f.use(f.namespace("/a"), a.middleware)
+		f.use(f.namespace("/b"), b.middleware)
+		p := f.dial(nil)
+		p.send("0/a,")
+		ses := a.next().ses
+		p.send("0/b,")
+		b.next()
+		p.send("0/a,")
+		f.slots(ses, 2, 1)
+		b.let(nil)
+		ackedID(t, "0/b,", p.next())
+		f.slots(ses, 1, 1)
+		require.Empty(t, a.entered)
+		a.let(nil)
+		a.next()
+		a.let(nil)
+		ackedID(t, "0/a,", p.next())
 	})
 
 	// The first task has ended by itself: at its deadline, or acked and disconnected by the
@@ -1073,6 +1230,24 @@ func TestConnectBudget(t *testing.T) {
 				})
 			}
 		})
+	})
+
+	// Packets that wait behind the CONNECT ack count in OutboundQueueGroups when they are
+	// sent, with the group of the answer.
+	t.Run("held groups", func(t *testing.T) {
+		f := start(t, Options{OutboundQueueGroups: 4})
+		n := f.namespace("/")
+		h := newHold(t)
+		f.onConnect(n, h.run)
+		p := f.dial(nil)
+		p.send("0")
+		s := h.next()
+		for range 3 {
+			require.NoError(t, s.SendPacket(bg, event(`["x"]`)))
+		}
+		require.ErrorIs(t, s.SendPacket(bg, event(`["x"]`)), ErrWriteBufferFull)
+		require.Equal(t, "closed", p.next())
+		f.endedFor(s, "write buffer full")
 	})
 
 	// The held packets of four tasks count in the one budget of their session.
@@ -1354,6 +1529,32 @@ func TestConnectNoAnswer(t *testing.T) {
 		}
 	})
 
+	// Every caller of Shutdown waits for the callbacks, and the adapters are closed only then.
+	t.Run("Shutdown twice", func(t *testing.T) {
+		closed := make(chan struct{})
+		a := &watchedAdapter{closing: func() error { close(closed); return nil }}
+		f := start(t, Options{ConnectTimeout: time.Hour, Adapter: a.factory})
+		h := newHold(t)
+		f.use(f.namespace("/"), h.middleware)
+		p := f.dial(nil)
+		p.send("0")
+		h.next()
+		first := shutdown(f)
+		f.waited()
+		returned := f.srv.userCode.returned() // as a second Shutdown waits
+		second := shutdown(f)
+		select {
+		case <-closed:
+			t.Fatal("the adapter was closed while a callback runs")
+		default:
+		}
+		h.let(nil)
+		receive(t, returned)
+		require.NoError(t, receive(t, first))
+		require.NoError(t, receive(t, second))
+		receive(t, closed)
+	})
+
 	// Whatever ends the socket after its session has begun to end and before it reaches the
 	// socket: the reason is that of the session, whose cause was first.
 	t.Run("reason of the session", func(t *testing.T) {
@@ -1569,6 +1770,39 @@ func TestConnectWaitTimeout(t *testing.T) {
 				return
 			}
 		})
+	})
+
+	// A CONNECT that takes the place of one that waits has its own ConnectTimeout, from its
+	// own arrival.
+	t.Run("replacement of a waiting one", func(t *testing.T) {
+		for timeout := 200 * time.Millisecond; ; timeout *= 2 {
+			f := start(t, Options{MaxConcurrentConnects: 1, ConnectTimeout: timeout})
+			h := newHold(t)
+			root := f.namespace("/")
+			left := f.onDisconnect(root)
+			f.use(f.namespace("/a"), h.middleware)
+			f.namespace("/b")
+			p := f.dial(nil)
+			f.connect(p, "/")
+			p.send("0/a,")
+			h.next()
+			require.Equal(t, "4/a,"+deadlineError, p.next())
+			p.send("0/b,")
+			time.Sleep(timeout / 2) // the wait that the second must not inherit
+			begin := time.Now()
+			p.send("0/b,")
+			p.send("0/none,")
+			got := p.next()
+			if got == "closed" { // a slow machine: the first waited too long
+				h.open()
+				f.idle()
+				continue
+			}
+			require.Contains(t, got, "Invalid namespace")
+			require.Equal(t, "/ handler queue full", receive(t, left))
+			require.GreaterOrEqual(t, time.Since(begin), timeout)
+			return
+		}
 	})
 
 	// A timer that has fired finds that its CONNECT has started or was withdrawn.
