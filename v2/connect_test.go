@@ -872,6 +872,7 @@ func TestConnectQueue(t *testing.T) {
 		ackedID(t, "0/c,", p.next())
 		require.Equal(t, "/d", h.next().nsp.name)
 		p.send("0/b," + auth(40)) // the acked /c does not count
+		f.slots(ses, 1, 1)        // it waits while the auth of /d counts, or it would fit anyway
 		h.open()
 		ackedID(t, "0/d,", p.next())
 		ackedID(t, "0/b,", p.next())
@@ -1016,6 +1017,10 @@ func TestConnectReplaced(t *testing.T) {
 		h.next()
 		p.send("0/b," + half)
 		p.send("0/b," + half)
+		// One CONNECT waits after the second of them and after the third. The answer shows
+		// that the reader has handled both: the third would else end the task of the second.
+		p.send("0/none,")
+		require.Contains(t, p.next(), "Invalid namespace")
 		f.slots(first.ses, 1, 1)
 		h.let(nil)
 		h.next()
