@@ -316,7 +316,9 @@ func TestRecordContext(t *testing.T) {
 		HandshakeStart: func(ctx context.Context, _ *http.Request) context.Context { return with(ctx, "handshake") },
 		SessionOpen: func(ctx context.Context, _ engineio.SessionInfo) context.Context {
 			alive(ctx, "open")
-			return with(ctx, "session")
+			ctx, cancel := context.WithCancel(with(ctx, "session"))
+			cancel() // the session goes on without it
+			return ctx
 		},
 		SessionClose: func(ctx context.Context, _ engineio.SessionInfo, _ engineio.CloseReason, _ error, _ time.Duration) {
 			alive(ctx, "close")
@@ -495,7 +497,8 @@ func TestPongsWithoutPoll(t *testing.T) {
 		}
 	}()
 	pings := regexp.MustCompile(`\(\*Session\)\.ping\(`)
-	for len(log.find("SessionClose")) == 0 {
+	for start := time.Now(); len(log.find("SessionClose")) == 0; {
+		require.Less(t, time.Since(start), 20*time.Second, "the PONGs keep the session")
 		_, _ = request(t, http.MethodPost, f.url+"/?EIO=4&transport=polling&sid="+conn.ID(), "3", nil)
 		waiting := 0
 		for _, g := range engineGoroutines(before) {

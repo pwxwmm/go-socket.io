@@ -843,6 +843,9 @@ func TestAppTransportPackets(t *testing.T) {
 	require.Equal(t, "hell", string(writes[1].p.Preview))
 	require.Equal(t, []string{"message text 15 websocket"}, packets(reads))
 	require.Equal(t, "from", string(reads[0].p.Preview))
+
+	require.Error(t, writeText(conn, "\xff"), "the transport refuses it")
+	require.Len(t, log.find("PacketWrite"), 2)
 }
 
 // wrapped is the websocket transport with its connections in a type of the application.
