@@ -200,6 +200,7 @@ func (appTransport) Dial(*url.URL, http.Header) (transport.Conn, error) {
 type appConn struct {
 	write    func(pt packet.Type) error
 	deadline error // of SetReadDeadline
+	closeErr error // of Close
 	done     chan struct{}
 	once     sync.Once
 }
@@ -228,7 +229,14 @@ func (c *appConn) NextReader() (frame.Type, packet.Type, io.ReadCloser, error) {
 func (c *appConn) NextWriter(_ frame.Type, pt packet.Type) (io.WriteCloser, error) {
 	return appWriter{c, pt}, nil
 }
-func (c *appConn) Close() error                    { c.once.Do(func() { close(c.done) }); return nil }
+func (c *appConn) Close() error { c.once.Do(c.end); return c.closeErr }
+func (c *appConn) end() {
+	select {
+	case <-c.done:
+	default:
+		close(c.done)
+	}
+}
 func (*appConn) URL() url.URL                      { return url.URL{} }
 func (*appConn) LocalAddr() net.Addr               { return nil }
 func (*appConn) RemoteAddr() net.Addr              { return &net.TCPAddr{} }

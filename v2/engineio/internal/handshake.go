@@ -28,3 +28,7 @@ var ErrClosed = errors.New("session closed during the handshake")
 // it, before any other goroutine sees the session. Package session sets it; engineio.Server
 // calls it.
 var Observe func(session io.Closer, hooks *SessionHooks, h Handshake)
+
+// Open is InitSession for the handshake h of a session that has hooks. Exactly one HandshakeEnd
+// comes from it, or from InitFailed.
+var Open func(session io.Closer, h Handshake) error

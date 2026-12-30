@@ -57,7 +57,8 @@ type PacketSink interface {
 	// calls no hook. data must stay as it is, or be borrowed: then Wrote copies what it needs.
 	Wrote(ft frame.Type, pt packet.Type, data []byte, borrowed bool)
 	// Later calls the hooks on a goroutine of its own. A connection calls it after a packet of
-	// its own making; for the others the session does, on the goroutine of the writer.
+	// its own making, or whose writer may have returned before Wrote; for the others the
+	// session calls the hooks on the goroutine of the writer.
 	Later()
 }
 

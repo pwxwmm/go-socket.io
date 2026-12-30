@@ -53,26 +53,23 @@ type Session struct {
 	lifetime  context.Context
 	handshake HandshakeRequest
 
-	// The hooks of the server, set by setHooks before the session is shared; hooks is nil in a
-	// session that no server created. See observe.go.
-	hooks      *internal.SessionHooks
-	remoteAddr string             // of the request that opened the session
-	opening    internal.Handshake // used and cleared by InitSession
-	first      sink               // of the connection that opened the session
-	in, out    flow
-	up         upgradeStep     // guarded by the step
-	observed   context.Context // of the SessionOpen hook, once open is set
-	open       atomic.Bool
+	// See observe.go. hooks and first are set by setHooks before the session is shared.
+	hooks   *internal.SessionHooks
+	first   sink                 // of the connection that opened the session
+	in, out atomic.Pointer[flow] // nil until something observes the packets
+	up      *upgradeStep         // guarded by the step
+	inside  context.Context      // of the SessionOpen hook, once isOpen is set
+	isOpen  atomic.Bool
 
 	upgradeLocker sync.RWMutex  // guards conn, transport, closed, opened, the step, upgrade and heartbeat fields
 	closed        bool          // set by Close; a closed session is never upgraded
-	opened        time.Time     // set by InitSession; a session never opened logs no close
+	opened        time.Time     // set by open; a session never opened logs no close
 	lasted        time.Duration // set by Close: how long the session was open
 	stepping      bool          // a step runs; its end reports a close that comes during it
 	stepped       chan struct{} // closed at the end of the step; nil unless another one waits for it
 	reported      bool          // the close has been reported
 
-	// The heartbeat of Engine.IO v4, started by InitSession and stopped by Close. The
+	// The heartbeat of Engine.IO v4, started by open and stopped by Close. The
 	// server sends PING when pingTimer fires and arms pongTimer, which closes the
 	// session unless a PONG stops it first; a PONG restarts pingTimer.
 	pingTimer *time.Timer
@@ -132,6 +129,7 @@ func New(conn transport.Conn, sid, transport string, params transport.ConnParame
 		conn:      conn,
 		params:    params,
 		baseLog:   baseLog,
+		hooks:     noHooks,
 	}
 	ses.log.Store(baseLog.With("transport", transport))
 
@@ -192,6 +190,8 @@ func (s *Session) close(reason string) error {
 	}
 	s.stopPongTimer()
 	s.upgradeLocker.Unlock()
+	s.in.Load().end()
+	s.out.Load().end()
 
 	// An upgrade waiting on its connection ends with it, without switching.
 	var candidateErr error
@@ -206,20 +206,6 @@ func (s *Session) close(reason string) error {
 		s.logger().DebugContext(s.LifetimeContext(), "engineio: close connection failed", "err", candidateErr)
 	}
 	return err
-}
-
-// logClose writes the close record of a closed session. The caller does not hold the lock.
-func (s *Session) logClose() {
-	log := s.logger()
-	if !log.Enabled(s.LifetimeContext(), slog.LevelDebug) {
-		return
-	}
-	c := s.cause.Load()
-	args := []any{"reason", c.reason, slog.Duration("duration", s.lasted)}
-	if c.err != nil {
-		args = append(args, "err", c.err)
-	}
-	log.DebugContext(s.LifetimeContext(), "engineio: session close", args...)
 }
 
 // observe records reason as the close cause unless one was observed before.
@@ -304,7 +290,7 @@ func (w frameWriter) Write(p []byte) (int, error) {
 
 func (w frameWriter) Close() error {
 	err := w.s.failWrite(w.WriteCloser.Close())
-	w.s.out.deliver()
+	w.s.out.Load().deliver(true)
 	return err
 }
 
@@ -338,14 +324,7 @@ func (s *Session) NextReader() (frame.Type, io.ReadCloser, error) {
 					continue
 				}
 				err = s.fail(s.setDeadline())
-				if s.hooks != nil {
-					received := func() { s.hooks.PongReceived(s.LifetimeContext(), s.info(), rtt) }
-					if s.pausable() {
-						aside(received)
-					} else {
-						received()
-					}
-				}
+				s.hooks.PongReceived(s.LifetimeContext(), s.info(), rtt)
 			}
 			if err != nil {
 				if closeErr := s.Close(); closeErr != nil {
@@ -442,10 +421,14 @@ type batchWriter interface {
 
 // WriteBatch implements engineio.BatchWriter.
 func (s *Session) WriteBatch(take func() []payload.Packet) (n int, err error) {
-	defer s.out.deliver()
 	var rest []payload.Packet // taken and not written
 	var invalid error         // that of the first packet that is no MESSAGE; rest ends before it
 	taken := false
+	defer func() {
+		if taken {
+			s.out.Load().deliver(true)
+		}
+	}()
 	for {
 		conn, name := s.current()
 		b, ok := conn.(batchWriter)
@@ -459,7 +442,7 @@ func (s *Session) WriteBatch(take func() []payload.Packet) (n int, err error) {
 			}
 			return n + written, err
 		}
-		observed := s.out.on()
+		f := s.observed(true)
 		written, err := b.WriteBatch(func() []payload.Packet {
 			if !taken {
 				rest, invalid = messagesOf(take())
@@ -467,9 +450,9 @@ func (s *Session) WriteBatch(take func() []payload.Packet) (n int, err error) {
 			}
 			return rest
 		})
-		if _, ok := conn.(internal.PacketSource); !ok && observed {
+		if _, ok := conn.(internal.PacketSource); !ok && f != nil {
 			for _, p := range rest[:written] {
-				s.out.add(name, p.Frame, p.Type, p.Data, true)
+				f.add(name, p.Frame, p.Type, p.Data, true)
 			}
 		}
 		n, rest = n+written, rest[written:]
@@ -504,7 +487,6 @@ func (s *Session) writeEach(packets []payload.Packet) (int, error) {
 			if closeErr := w.Close(); err == nil {
 				err = closeErr
 			}
-			s.out.deliver()
 		}
 		if err != nil {
 			return i, s.failWrite(err)
@@ -520,21 +502,22 @@ func (s *Session) writeEach(packets []payload.Packet) (int, error) {
 // engineio.Server ensures it with the reservation; another caller must not start one
 // before the previous upgrade has ended.
 func (s *Session) Upgrade(transport string, conn transport.Conn) {
+	setSink(conn, &sink{s, transport}) // before another goroutine can use conn
 	go s.upgrading(transport, conn)
 }
 
 // InitSession sends the OPEN packet and starts the heartbeat. When it fails, the session is
 // closed.
-func (s *Session) InitSession() error {
-	defer func() { s.opening = internal.Handshake{} }() // releases the request
+func (s *Session) InitSession() error { return s.open(internal.Handshake{}) }
+
+// open is InitSession for the handshake hs, which it ends.
+func (s *Session) open(hs internal.Handshake) error {
 	closeWriter, err := s.writeOpen()
 	if err != nil {
 		s.lost(err) // also an error that failWrite takes for that of a message
 		closeErr := s.Close()
-		s.out.deliver()
-		if s.hooks != nil {
-			s.hooks.InitFailed(s.opening, s.info(), s.CloseReason(), err)
-		}
+		s.out.Load().deliver(false)
+		s.hooks.InitFailed(hs, s.info(), s.CloseReason(), err)
 		s.endStep()
 		// The handler of a record can block: the server has removed the session by now.
 		if closeWriter != nil {
@@ -545,30 +528,25 @@ func (s *Session) InitSession() error {
 		}
 		return err
 	}
-	s.out.deliver()
+	s.out.Load().deliver(false)
 
 	s.upgradeLocker.Lock()
-	closed, conn := s.closed, s.conn
+	closed := s.closed
 	if !closed {
 		s.opened, s.stepping = time.Now(), true
 		s.pingTimer = time.AfterFunc(s.params.PingInterval, s.ping)
 	}
 	s.upgradeLocker.Unlock()
 
-	if !closed {
-		s.reportOpen(conn)
-	} else if s.hooks != nil {
-		s.hooks.HandshakeEnd(s.opening, s.info(), internal.HandshakeClosed, internal.ErrClosed)
+	if closed {
+		s.hooks.HandshakeEnd(hs, s.info(), internal.HandshakeClosed, internal.ErrClosed)
+	} else {
+		s.hooks.HandshakeEnd(hs, s.info(), internal.HandshakeOK, nil)
+		s.inside = s.hooks.SessionOpen(s.LifetimeContext(), s.info())
+		s.isOpen.Store(true)
 	}
 	s.endStep()
 	return nil
-}
-
-// logOpen writes the open record of a session on conn.
-func logOpen(log *slog.Logger, conn transport.Conn) {
-	if log.Enabled(context.Background(), slog.LevelDebug) {
-		log.Debug("engineio: session open", "remote_addr", fmt.Sprint(conn.RemoteAddr()))
-	}
 }
 
 // writeOpen writes the OPEN packet. After a failure, closeWriter is that of the writer's Close.
@@ -633,8 +611,8 @@ func (s *Session) ping() {
 			s.logger().DebugContext(s.LifetimeContext(), "engineio: session close failed", "err", closeErr)
 		}
 	}
-	s.out.deliver()
-	if err == nil && s.hooks != nil {
+	s.out.Load().deliver(false)
+	if err == nil {
 		s.hooks.PingSent(s.LifetimeContext(), s.info())
 	}
 
@@ -710,7 +688,7 @@ func (s *Session) current() (transport.Conn, string) {
 func (s *Session) nextWriter(ft frame.Type, pt packet.Type) (io.WriteCloser, error) {
 	for {
 		conn, name := s.current()
-		w, err := conn.NextWriter(ft, pt)
+		w, err := s.writer(conn, name, ft, pt)
 		if err != nil {
 			if op, ok := err.(payload.Error); ok && op.Temporary() {
 				continue
@@ -723,7 +701,7 @@ func (s *Session) nextWriter(ft frame.Type, pt packet.Type) (io.WriteCloser, err
 		}
 		// Caller must Close the WriteCloser to unlock the connection's
 		// FrameWriter when finished writing.
-		return s.writing(conn, name, ft, pt, w), nil
+		return w, nil
 	}
 }
 
@@ -744,16 +722,13 @@ func (s *Session) setDeadline() error {
 	return s.conn.SetReadDeadline(deadline)
 }
 
-// upgrading runs an upgrade between its hooks. The server has started it already.
+// upgrading runs an upgrade between its hooks. Only engineio.Server has started it already.
 func (s *Session) upgrading(t string, conn transport.Conn) {
-	if s.hooks != nil {
-		if !s.up.started && !s.startUpgrade(t) {
-			if err := conn.Close(); err != nil {
-				s.logger().DebugContext(s.LifetimeContext(), "engineio: close connection failed", "err", err)
-			}
-			return
+	if s.up == nil && !s.startUpgrade(t) {
+		if err := conn.Close(); err != nil {
+			s.logger().DebugContext(s.LifetimeContext(), "engineio: close connection failed", "err", err)
 		}
-		setSink(conn, &sink{&s.out, t})
+		return
 	}
 	s.endUpgrade(s.upgrade(t, conn))
 }
@@ -797,11 +772,7 @@ func (s *Session) upgrade(t string, conn transport.Conn) error {
 // probed answers the probe that arrives on conn, waits for UPGRADE and moves the session to
 // conn, unless expire has fired. It logs what the hook of a failed upgrade does not get.
 func (s *Session) probed(t string, conn transport.Conn, expire *time.Timer) error {
-	ctx := s.up.ctx
-	if ctx == nil { // no server created the session
-		ctx = s.LifetimeContext()
-	}
-	debug := func(msg string, err error) { s.logger().DebugContext(ctx, msg, "err", err) }
+	debug := func(msg string, err error) { s.logger().DebugContext(s.up.ctx, msg, "err", err) }
 
 	// Read a ping from the client.
 	ft, pt, r, err := conn.NextReader()
@@ -827,7 +798,7 @@ func (s *Session) probed(t string, conn transport.Conn, expire *time.Timer) erro
 	}
 
 	// Sent a pong in reply.
-	w, err := conn.NextWriter(ft, packet.PONG)
+	w, err := s.writer(conn, t, ft, packet.PONG)
 	if err != nil {
 		debug("engineio: upgrade probe failed", err)
 		if closeErr := r.Close(); closeErr != nil {
@@ -835,7 +806,6 @@ func (s *Session) probed(t string, conn transport.Conn, expire *time.Timer) erro
 		}
 		return err
 	}
-	w = s.writing(conn, t, ft, packet.PONG, w)
 
 	// echo
 	if _, err = io.Copy(w, r); err != nil {
@@ -843,7 +813,7 @@ func (s *Session) probed(t string, conn transport.Conn, expire *time.Timer) erro
 		if closeErr := w.Close(); closeErr != nil {
 			debug("engineio: close writer failed", closeErr)
 		}
-		s.out.deliver()
+		s.out.Load().deliver(false)
 		if closeErr := r.Close(); closeErr != nil {
 			debug("engineio: close reader failed", closeErr)
 		}
@@ -855,12 +825,12 @@ func (s *Session) probed(t string, conn transport.Conn, expire *time.Timer) erro
 		if closeErr := w.Close(); closeErr != nil {
 			debug("engineio: close writer failed", closeErr)
 		}
-		s.out.deliver()
+		s.out.Load().deliver(false)
 		return err
 	}
 
 	err = w.Close()
-	s.out.deliver()
+	s.out.Load().deliver(false)
 	if err != nil {
 		debug("engineio: close writer failed", err)
 		return err
@@ -939,11 +909,11 @@ const noopInterval = 100 * time.Millisecond
 // failure is expected.
 func (s *Session) sendNoops(old transport.Conn, name string, stop <-chan struct{}) {
 	for {
-		w, err := old.NextWriter(frame.String, packet.NOOP)
+		w, err := s.writer(old, name, frame.String, packet.NOOP)
 		if err == nil {
-			err = s.writing(old, name, frame.String, packet.NOOP, w).Close()
+			err = w.Close()
 		}
-		s.out.deliver()
+		s.out.Load().deliver(false)
 		if err != nil {
 			s.logger().DebugContext(s.LifetimeContext(), "engineio: upgrade noop failed", "err", err)
 			return

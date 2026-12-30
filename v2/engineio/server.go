@@ -289,8 +289,9 @@ func (s *Server) newSession(hs *handshake, conn transport.Conn, reqTransport str
 	// with this sid as soon as it reads the OPEN packet.
 	s.sessions.Add(newSession)
 
+	h := hs.Handshake
 	go func(newSession *session.Session) {
-		if err := newSession.InitSession(); err != nil {
+		if err := internal.Open(newSession, h); err != nil {
 			return // initFailed has removed it
 		}
 

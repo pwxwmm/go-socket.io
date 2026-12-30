@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -19,23 +20,37 @@ import (
 
 func init() {
 	internal.Observe = func(s io.Closer, h *internal.SessionHooks, hs internal.Handshake) { s.(*Session).setHooks(h, hs) }
+	internal.Open = func(s io.Closer, hs internal.Handshake) error { return s.(*Session).open(hs) }
 	internal.StartUpgrade = func(s io.Closer, to string) bool { return s.(*Session).startUpgrade(to) }
 	internal.EndUpgrade = func(s io.Closer, err error) { s.(*Session).endUpgrade(err) }
 }
 
+// noHooks are the hooks of a session that no server created.
+var noHooks = &internal.SessionHooks{
+	InitFailed:   func(internal.Handshake, internal.SessionInfo, string, error) {},
+	HandshakeEnd: func(internal.Handshake, internal.SessionInfo, string, error) {},
+	SessionOpen:  func(ctx context.Context, _ internal.SessionInfo) context.Context { return ctx },
+	SessionClose: func(context.Context, internal.SessionInfo, string, error, time.Duration) {},
+	UpgradeStart: func(ctx context.Context, _ internal.SessionInfo, _, _ string) context.Context { return ctx },
+	UpgradeEnd:   func(context.Context, internal.SessionInfo, string, string, error) {},
+	PacketRead:   func(context.Context, internal.SessionInfo, internal.PacketInfo) {},
+	PacketWrite:  func(context.Context, internal.SessionInfo, internal.PacketInfo) {},
+	PingSent:     func(context.Context, internal.SessionInfo) {},
+	PongReceived: func(context.Context, internal.SessionInfo, time.Duration) {},
+	Log:          slog.New(slog.DiscardHandler),
+}
+
 // setHooks gives the session the hooks of its server and hs, the request that opens it. The
-// opening is its first step (beginStep); InitSession ends it.
+// opening is its first step (beginStep); open ends it.
 func (s *Session) setHooks(h *internal.SessionHooks, hs internal.Handshake) {
 	s.setHandshake(hs.Ctx, hs.Request)
-	s.hooks, s.opening = h, hs
-	s.remoteAddr = internal.Bound(hs.Request.RemoteAddr)
-	s.stepping = true
-	s.in, s.out = flow{s: s, always: h.ReadsPackets}, flow{s: s, out: true, always: h.WritesPackets}
-	if h.Redact != nil {
-		trace := h.Log.Enabled(s.lifetime, logger.LevelTrace)
-		s.in.redacts, s.out.redacts = trace || h.ReadsPackets, trace || h.WritesPackets
+	s.hooks, s.stepping = h, true
+	for _, out := range []bool{false, true} { // before the first packet, and with it who gets previews
+		if f := s.observed(out); f != nil {
+			f.redacts = h.Redact != nil
+		}
 	}
-	s.first = sink{&s.out, s.transport}
+	s.first = sink{s, s.transport}
 	setSink(s.conn, &s.first)
 }
 
@@ -49,7 +64,7 @@ func setSink(conn transport.Conn, to *sink) {
 func (s *Session) info() internal.SessionInfo { return s.infoOn(s.Transport()) }
 
 func (s *Session) infoOn(transport string) internal.SessionInfo {
-	return internal.SessionInfo{SID: s.ID(), Transport: transport, RemoteAddr: s.remoteAddr}
+	return internal.SessionInfo{SID: s.ID(), Transport: transport, RemoteAddr: internal.Bound(s.handshake.RemoteAddr)}
 }
 
 // A step is the opening of the session or an upgrade: a part of its life with a hook at both
@@ -91,66 +106,41 @@ func (s *Session) endStep() {
 	}
 }
 
-// reportClose calls the SessionClose hook, once in the life of an opened session. A session that
-// no server created writes the close record instead. The caller does not hold the lock.
+// reportClose calls the SessionClose hook, once in the life of an opened session. The caller does
+// not hold the lock.
 func (s *Session) reportClose() {
-	if s.hooks == nil {
-		s.logClose()
-		return
-	}
 	c := s.cause.Load()
 	s.hooks.SessionClose(s.LifetimeContext(), s.info(), c.reason, c.err, s.lasted)
 }
 
-// reportOpen ends the handshake and calls the SessionOpen hook, whose context becomes that of
-// the session. A session that no server created writes the open record instead.
-func (s *Session) reportOpen(conn transport.Conn) {
-	if s.hooks == nil {
-		logOpen(s.logger(), conn)
-		return
-	}
-	s.hooks.HandshakeEnd(s.opening, s.info(), internal.HandshakeOK, nil)
-	s.observed = context.WithoutCancel(s.hooks.SessionOpen(s.lifetime, s.info()))
-	s.open.Store(true)
-}
-
 // startUpgrade starts the step of an upgrade to transport to. See internal.StartUpgrade.
 func (s *Session) startUpgrade(to string) bool {
-	if s.hooks == nil {
-		return true
-	}
 	if !s.beginStep() {
 		return false
 	}
-	returned := false
 	defer func() {
-		if !returned { // a panic of the hook, which net/http can recover
+		if s.up == nil { // a panic of the hook, which net/http can recover
 			s.endStep()
 		}
 	}()
-	s.up.from, s.up.to = s.Transport(), to
-	s.up.ctx = s.hooks.UpgradeStart(s.LifetimeContext(), s.info(), s.up.from, to)
-	s.up.started = true
-	returned = true
+	from := s.Transport()
+	ctx := s.hooks.UpgradeStart(s.LifetimeContext(), s.info(), from, to)
+	s.up = &upgradeStep{ctx, from, to}
 	return true
 }
 
 // endUpgrade ends the step of the upgrade, whose failure is err.
 func (s *Session) endUpgrade(err error) {
-	if s.hooks == nil {
-		return
-	}
 	defer s.endStep()
 	up := s.up
-	s.up = upgradeStep{}
+	s.up = nil
 	s.hooks.UpgradeEnd(up.ctx, s.info(), up.from, up.to, err)
 }
 
-// upgradeStep is the upgrade that is the step in progress, which alone uses it.
+// upgradeStep is the started upgrade that is the step in progress, which alone uses it.
 type upgradeStep struct {
 	ctx      context.Context // of UpgradeStart
 	from, to string
-	started  bool
 }
 
 // The failures of an upgrade that no transport error explains.
@@ -166,23 +156,31 @@ type expiredError struct{}
 func (expiredError) Error() string        { return "upgrade timeout" }
 func (expiredError) Is(target error) bool { return target == os.ErrDeadlineExceeded }
 
-// flow hands the packets of one direction of the session to its hook, in their order and without
-// a lock. Packets enter it under the lock that orders them, if there is one; the goroutine that
-// has written or read a packet then calls the hook for all that wait. When another one is doing
-// that, it leaves its packet there, so that a hook can write to the session.
+// flow hands the packets of one direction of the session to its hook, one at a time, in their
+// order and without a lock. Packets enter it under the lock that orders them, if there is one;
+// the goroutine that has written or read a packet then calls deliver.
+//
+// One goroutine at a time delivers. For a goroutine with a MESSAGE, deliver returns when the hook
+// has had it, whoever called the hook, so no more waits than the writes in progress. That goroutine
+// delivers up to the last MESSAGE that waited when it came and hands over to the next one. A
+// goroutine with a control packet waits for nobody and calls the hook for control packets only: it
+// can hold the heartbeat or an upgrade, or be a hook that closes the session. A control packet
+// behind a MESSAGE is delivered by the goroutine of that MESSAGE, which has yet to end its deliver.
 type flow struct {
 	s       *Session
 	out     bool
-	always  bool // the application has a hook for the direction
 	redacts bool // the redactor gets every packet; decided when the session opens
 
-	active atomic.Bool // on, as of the last call: read under the locks of a connection
+	active  atomic.Bool  // somebody observes the packets, as of the last call of observed
+	pending atomic.Int32 // len(waiting)-next
 
 	mu      sync.Mutex // guards the fields below; nothing is called under it
 	waiting []flowPacket
-	next    int           // the first of waiting that is not delivered
-	busy    bool          // a goroutine delivers
-	room    chan struct{} // closed when no more than flowRoom packets wait; nil without a waiter
+	next    int       // the first of waiting that the hook has not had
+	past    int64     // how many packets the hook has had
+	busy    bool      // a goroutine delivers
+	turns   []*waiter // in the order of upTo
+	ended   bool      // the session is closed: nobody waits, and who delivers delivers all
 }
 
 type flowPacket struct {
@@ -191,28 +189,35 @@ type flowPacket struct {
 	payload   []byte // only for the redactor
 }
 
-const (
-	// flowRoom is the number of packets that wait for a slow hook before the goroutines that
-	// add more wait too, each at most flowPause for a packet. The bound in time is for a hook
-	// that itself writes that many packets, for which nobody else makes room.
-	flowRoom  = 64
-	flowPause = time.Second
-	// flowShare is the number of packets that a goroutine delivers before another one takes
-	// over: the packets of others must not hold a writer forever.
-	flowShare = 256
-)
+// waiter is a goroutine that waits for the packets up to the number upTo.
+type waiter struct {
+	upTo int64
+	turn chan bool // true: it delivers now; false: the hook has had them
+}
 
-// on reports whether something observes the packets of the flow. It can call the log handler, so
-// the caller holds no lock.
-func (f *flow) on() bool {
-	if f.s == nil { // no server created the session
-		return false
+// observed returns the flow of the packets that the session writes or reads, or nil when nothing
+// observes them. It can call the log handler, so the caller holds no lock and no writer of the
+// connection.
+func (s *Session) observed(out bool) *flow {
+	at, always := &s.in, s.hooks.ReadsPackets
+	if out {
+		at, always = &s.out, s.hooks.WritesPackets
 	}
-	on := f.always || f.redacts || f.s.hooks.Log.Enabled(f.s.LifetimeContext(), logger.LevelTrace)
-	if on != f.active.Load() {
+	f := at.Load()
+	on := always || f != nil && f.redacts || s.hooks.Log.Enabled(s.LifetimeContext(), logger.LevelTrace)
+	if on && f == nil {
+		f = &flow{s: s, out: out}
+		if !at.CompareAndSwap(nil, f) {
+			f = at.Load()
+		}
+	}
+	if f != nil && on != f.active.Load() {
 		f.active.Store(on)
 	}
-	return on
+	if !on {
+		return nil
+	}
+	return f
 }
 
 // add queues a packet. data stays as it is, or is borrowed until add returns.
@@ -230,77 +235,81 @@ func (f *flow) add(transport string, ft frame.Type, pt packet.Type, data []byte,
 func (f *flow) addPacket(p flowPacket) {
 	f.mu.Lock()
 	f.waiting = append(f.waiting, p)
+	f.pending.Add(1)
 	f.mu.Unlock()
 }
 
-// deliver calls the hook for the packets that wait, unless another goroutine does.
-func (f *flow) deliver() {
-	if !f.active.Load() {
+// deliver calls the hook for packets that wait. The caller has added a MESSAGE, or control packets
+// only.
+func (f *flow) deliver(message bool) {
+	if f == nil || f.pending.Load() == 0 {
 		return
 	}
 	f.mu.Lock()
-	if !f.busy {
-		f.busy = true
-		f.run()
-		return
+	var upTo int64
+	for i := len(f.waiting) - 1; message && i >= f.next; i-- {
+		if f.waiting[i].Type == packet.MESSAGE {
+			upTo = f.past + int64(i-f.next) + 1
+			break
+		}
 	}
-	if len(f.waiting)-f.next <= flowRoom {
-		f.mu.Unlock()
-		return
-	}
-	if f.room == nil {
-		f.room = make(chan struct{})
-	}
-	room := f.room
-	f.mu.Unlock()
-	pause := time.NewTimer(flowPause)
-	defer pause.Stop()
-	select {
-	case <-room:
-	case <-pause.C:
-	}
-}
-
-// run delivers packets and unlocks mu, which the caller holds and has set busy under.
-func (f *flow) run() {
-	for n := 0; f.next < len(f.waiting); n++ {
-		if n == flowShare {
+	if f.busy {
+		if upTo == 0 || f.ended {
 			f.mu.Unlock()
-			go func() { f.mu.Lock(); f.run() }()
 			return
 		}
-		p := f.waiting[f.next]
-		f.waiting[f.next] = flowPacket{}
-		f.next++
-		if f.next == len(f.waiting) || 2*f.next >= cap(f.waiting) { // the queue may never empty
-			n := copy(f.waiting, f.waiting[f.next:])
-			clear(f.waiting[n:]) // keeps no payload
-			f.waiting, f.next = f.waiting[:n], 0
-		}
-		if f.room != nil && len(f.waiting)-f.next <= flowRoom {
-			close(f.room)
-			f.room = nil
-		}
+		w := &waiter{upTo, make(chan bool, 1)}
+		f.turns = append(f.turns, w)
 		f.mu.Unlock()
-		f.call(p)
+		if !<-w.turn {
+			return
+		}
 		f.mu.Lock()
 	}
-	if cap(f.waiting) > 2*flowRoom { // after a long batch
-		f.waiting, f.next = nil, 0
+	f.busy = true
+	for f.next < len(f.waiting) && (f.past < upTo || f.ended || len(f.turns) == 0 && f.waiting[f.next].Type != packet.MESSAGE) {
+		p := f.waiting[f.next]
+		f.mu.Unlock()
+		f.call(p)
 	}
-	f.busy = false
+	f.leave()
+}
+
+// leave ends the delivery of a goroutine, or gives it to the next one, and unlocks mu.
+func (f *flow) leave() {
+	f.busy = len(f.turns) > 0
+	if f.busy {
+		f.turns[0].turn <- true
+		f.turns = f.turns[1:]
+	}
 	f.mu.Unlock()
 }
 
-// call calls the redactor and the hook. A panic of either is that of the caller; the packets
-// after p wait for the next delivery.
+// call calls the redactor and the hook for p, the first packet that waits, and locks mu. A panic of
+// either is that of the caller: the hook does not get p, and the packets after it wait for the next
+// goroutine.
 func (f *flow) call(p flowPacket) {
 	returned := false
 	defer func() {
+		f.mu.Lock()
+		f.waiting[f.next] = flowPacket{} // keeps no payload
+		f.next++
+		f.past++
+		f.pending.Add(-1)
+		if f.next == len(f.waiting) || 2*f.next >= cap(f.waiting) { // the queue may never empty
+			n := copy(f.waiting, f.waiting[f.next:])
+			clear(f.waiting[n:])
+			f.waiting, f.next = f.waiting[:n], 0
+			if n == 0 && cap(f.waiting) > 64 { // after a long batch
+				f.waiting = nil
+			}
+		}
+		for len(f.turns) > 0 && f.turns[0].upTo <= f.past {
+			f.turns[0].turn <- false
+			f.turns = f.turns[1:]
+		}
 		if !returned {
-			f.mu.Lock()
-			f.busy = false
-			f.mu.Unlock()
+			f.leave()
 		}
 	}()
 	h, hook := f.s.hooks, f.s.hooks.PacketRead
@@ -316,21 +325,36 @@ func (f *flow) call(p flowPacket) {
 	returned = true
 }
 
+// end releases the goroutines that wait: the session is closed, and what closes it can be a hook
+// that one of them waits for.
+func (f *flow) end() {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	f.ended = true
+	for _, w := range f.turns {
+		w.turn <- false
+	}
+	f.turns = nil
+	f.mu.Unlock()
+}
+
 // sink is the internal.PacketSink of a connection of the session.
 type sink struct {
-	f         *flow
+	s         *Session
 	transport string
 }
 
 func (k *sink) Wrote(ft frame.Type, pt packet.Type, data []byte, borrowed bool) {
-	if k.f.active.Load() {
-		k.f.add(k.transport, ft, pt, data, borrowed)
+	if f := k.s.out.Load(); f != nil && f.active.Load() {
+		f.add(k.transport, ft, pt, data, borrowed)
 	}
 }
 
 func (k *sink) Later() {
-	if k.f.active.Load() {
-		go k.f.deliver()
+	if f := k.s.out.Load(); f != nil && f.pending.Load() > 0 {
+		go f.deliver(true)
 	}
 }
 
@@ -338,7 +362,8 @@ func (k *sink) Later() {
 // its reader. The connections of this module know the payload of a packet; that of another one is
 // read here.
 func (s *Session) received(transport string, ft frame.Type, pt packet.Type, r io.ReadCloser) io.ReadCloser {
-	if !s.in.on() {
+	f := s.observed(false)
+	if f == nil {
 		return r
 	}
 	var data []byte
@@ -349,37 +374,9 @@ func (s *Session) received(transport string, ft frame.Type, pt packet.Type, r io
 		data, err = io.ReadAll(r)
 		r = &readPacket{Reader: bytes.NewReader(data), err: err, Closer: r}
 	}
-	s.in.add(transport, ft, pt, data, false)
-	if s.pausable() {
-		aside(s.in.deliver)
-	} else {
-		s.in.deliver()
-	}
+	f.add(transport, ft, pt, data, false)
+	f.deliver(pt == packet.MESSAGE)
 	return r
-}
-
-// pausable reports whether an upgrade can pause the connection of the session.
-func (s *Session) pausable() bool {
-	conn, _ := s.current()
-	_, ok := conn.(Pauser)
-	return ok
-}
-
-// aside calls f, which calls hooks, for a goroutine that reads the packets of a pausable session.
-// The end of polling in an upgrade waits for that goroutine, and a hook that writes to the session
-// then waits for the upgrade. The goroutine therefore waits for f no longer than flowPause.
-func aside(f func()) {
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		f()
-	}()
-	pause := time.NewTimer(flowPause)
-	defer pause.Stop()
-	select {
-	case <-done:
-	case <-pause.C:
-	}
 }
 
 // readPacket reads a packet that has been read from Closer, up to the error err.
@@ -406,21 +403,20 @@ func (r *readPacket) WriteTo(w io.Writer) (int64, error) {
 	return n, err
 }
 
-// writing returns w, the writer of a packet on conn, of the named transport. For a connection
-// that is no internal.PacketSource it adds the packet to the flow when w has written it.
-func (s *Session) writing(conn transport.Conn, transport string, ft frame.Type, pt packet.Type, w io.WriteCloser) io.WriteCloser {
-	if !s.out.on() {
-		return w
+// writer returns a writer of conn, a connection of the named transport. For a connection that is no
+// internal.PacketSource the writer adds the packet to the flow.
+func (s *Session) writer(conn transport.Conn, transport string, ft frame.Type, pt packet.Type) (io.WriteCloser, error) {
+	f := s.observed(true)
+	w, err := conn.NextWriter(ft, pt)
+	if _, ok := conn.(internal.PacketSource); ok || f == nil || err != nil {
+		return w, err
 	}
-	if _, ok := conn.(internal.PacketSource); ok {
-		return w
-	}
-	return &packetCopy{WriteCloser: w, s: s, transport: transport, info: internal.PacketInfo{Type: pt, Frame: ft}}
+	return &packetCopy{WriteCloser: w, f: f, transport: transport, info: internal.PacketInfo{Type: pt, Frame: ft}}, nil
 }
 
 type packetCopy struct {
 	io.WriteCloser
-	s         *Session
+	f         *flow
 	transport string
 	info      internal.PacketInfo
 	payload   []byte
@@ -430,7 +426,7 @@ type packetCopy struct {
 func (w *packetCopy) Write(p []byte) (int, error) {
 	n, err := w.WriteCloser.Write(p)
 	w.info.Bytes += n
-	if w.s.out.redacts {
+	if w.f.redacts {
 		w.payload = append(w.payload, p[:n]...)
 	}
 	return n, err
@@ -438,8 +434,8 @@ func (w *packetCopy) Write(p []byte) (int, error) {
 
 func (w *packetCopy) Close() error {
 	err := w.WriteCloser.Close()
-	if !w.closed && (err == nil || !w.s.rejected(err)) {
-		w.s.out.addPacket(flowPacket{PacketInfo: w.info, transport: w.transport, payload: w.payload})
+	if !w.closed && (err == nil || !w.f.s.rejected(err)) {
+		w.f.addPacket(flowPacket{PacketInfo: w.info, transport: w.transport, payload: w.payload})
 	}
 	w.closed = true
 	return err

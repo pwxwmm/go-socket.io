@@ -132,12 +132,12 @@ func TestInstanceLoggerClientFailure(t *testing.T) {
 	}
 }
 
-// TestInstanceLoggerPollOverlap: the session has ended when a handler has the record of a poll
-// that came while another one waited.
+// TestInstanceLoggerPollOverlap: the session has ended when the server is told of a poll that came
+// while another one waited.
 func TestInstanceLoggerPollOverlap(t *testing.T) {
 	c := handshakeConn()
-	h := blockingHandler{"engineio: request rejected", make(chan struct{}, 1), make(chan struct{})}
-	internal.SetLogger(c, slog.New(h))
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	internal.SetRejected(c, func(*http.Request, string, error) { entered <- struct{}{}; <-release })
 	served := make(chan struct{}, 2)
 	for range 2 { // no data: one poll waits, and the other one overlaps it
 		go func() {
@@ -145,7 +145,7 @@ func TestInstanceLoggerPollOverlap(t *testing.T) {
 			served <- struct{}{}
 		}()
 	}
-	for _, ch := range []chan struct{}{h.entered, served} { // the poll that waits is answered
+	for _, ch := range []chan struct{}{entered, served} { // the poll that waits is answered
 		select {
 		case <-ch:
 		case <-time.After(5 * time.Second):
@@ -153,7 +153,7 @@ func TestInstanceLoggerPollOverlap(t *testing.T) {
 		}
 	}
 	require.True(t, c.Payload.Closed())
-	close(h.release)
+	close(release)
 	<-served
 }
 

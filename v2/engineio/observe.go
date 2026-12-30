@@ -165,7 +165,7 @@ func (s *Server) observe(opts *Options) {
 	if opts != nil {
 		o = *opts
 	}
-	h := ChainHooks(boundHooks(o.Hooks), LoggingHooks(s.log))
+	h, opens := ChainHooks(boundHooks(o.Hooks), LoggingHooks(s.log)), o.Hooks != nil && o.Hooks.SessionOpen != nil
 	s.hooks = h
 	s.onRejected = func(r *http.Request, reason string, err error) { s.refuse(nil, r, reason, err) }
 	s.sessionHooks = &internal.SessionHooks{
@@ -174,7 +174,11 @@ func (s *Server) observe(opts *Options) {
 			s.endHandshake(hs, SessionInfo(i), result, err)
 		},
 		SessionOpen: func(ctx context.Context, i internal.SessionInfo) context.Context {
-			return h.SessionOpen(ctx, SessionInfo(i))
+			got := h.SessionOpen(ctx, SessionInfo(i))
+			if !opens { // LoggingHooks returns ctx
+				return ctx
+			}
+			return context.WithoutCancel(got)
 		},
 		SessionClose: func(ctx context.Context, i internal.SessionInfo, reason string, err error, d time.Duration) {
 			h.SessionClose(ctx, SessionInfo(i), CloseReason(reason), err, d)

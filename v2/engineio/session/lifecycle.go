@@ -29,8 +29,8 @@ func (s *Session) setHandshake(ctx context.Context, r *http.Request) {
 
 // LifetimeContext implements engineio.Lifecycle.
 func (s *Session) LifetimeContext() context.Context {
-	if s.open.Load() {
-		return s.observed
+	if s.isOpen.Load() {
+		return s.inside
 	}
 	if s.lifetime == nil { // no server created the session
 		return context.Background()

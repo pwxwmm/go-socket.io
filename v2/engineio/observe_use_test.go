@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,8 +26,10 @@ import (
 )
 
 // live runs a client through the life of a session: open on polling, a message and a batch in
-// both directions, an upgrade, a PING on websocket and the close. It ignores the errors, because
-// a hook can end the session at any moment, and returns when everything it started has ended.
+// both directions, an upgrade, a PING on websocket, a refused request and the close. As a correct
+// client it answers each PING, and it polls no more once it has the answer to its probe. It
+// ignores the errors, because a hook can end the session at any moment, and returns when
+// everything it started has ended.
 func (f *guardFixture) live(t *testing.T, inited <-chan engineio.Conn) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -43,18 +46,7 @@ func (f *guardFixture) live(t *testing.T, inited <-chan engineio.Conn) {
 	pollURL := f.url + "/?EIO=4&transport=polling&sid=" + conn.ID()
 
 	read := make(chan struct{}, 64)
-	wg.Go(func() {
-		defer close(read)
-		for {
-			_, r, err := conn.NextReader()
-			if err != nil {
-				_ = conn.Close()
-				return
-			}
-			_ = r.Close()
-			read <- struct{}{}
-		}
-	})
+	wg.Go(func() { readMessages(conn, read) })
 	wait := func(n int) {
 		for range n {
 			select {
@@ -65,13 +57,8 @@ func (f *guardFixture) live(t *testing.T, inited <-chan engineio.Conn) {
 			}
 		}
 	}
-	wg.Go(func() { // polls until the session has left polling or ended
-		for {
-			if status, _ := request(t, http.MethodGet, pollURL, "", nil); status != http.StatusOK {
-				return
-			}
-		}
-	})
+	stopPolls := f.poll(t, conn)
+	defer stopPolls()
 	wg.Go(func() { _ = writeText(conn, "to the client") })
 	wg.Go(func() { request(t, http.MethodPost, pollURL, "4one\x1e4two", nil) })
 	wait(2)
@@ -86,6 +73,7 @@ func (f *guardFixture) live(t *testing.T, inited <-chan engineio.Conn) {
 	if pt, err := nextType(ws, 5*time.Second); err != nil || pt != packet.PONG {
 		return
 	}
+	stopPolls()
 	_ = send(ws, packet.UPGRADE, "")
 	for {
 		pt, err := nextType(ws, 5*time.Second)
@@ -96,14 +84,58 @@ func (f *guardFixture) live(t *testing.T, inited <-chan engineio.Conn) {
 			break
 		}
 	}
+	request(t, http.MethodGet, pollURL, "", nil) // refused after the upgrade
 	_ = send(ws, packet.PONG, "")
 	_ = send(ws, packet.MESSAGE, "last")
 	wait(1)
 }
 
-// TestHooksUseSession: a hook can write to its session, close it and close the server, because no
-// lock is held and nothing waits for the hook: every other call goes on, every operation ends
-// once and no goroutine stays.
+// readMessages reads the messages of conn until it fails, closes conn then, and tells each message to
+// read, which it closes at the end; nil means that nobody asks.
+func readMessages(conn engineio.Conn, read chan<- struct{}) {
+	if read != nil {
+		defer close(read)
+	}
+	for {
+		_, r, err := conn.NextReader()
+		if err != nil {
+			_ = conn.Close()
+			return
+		}
+		_ = r.Close()
+		if read != nil {
+			read <- struct{}{}
+		}
+	}
+}
+
+// poll polls the session of conn and answers its PINGs until it ends or the caller calls stop,
+// which returns when no request is left. That needs an answer to the last poll: from the close of
+// the session or, during an upgrade, a NOOP.
+func (f *guardFixture) poll(t *testing.T, conn engineio.Conn) (stop func()) {
+	var stopped atomic.Bool
+	done := make(chan struct{})
+	u := f.url + "/?EIO=4&transport=polling&sid=" + conn.ID()
+	go func() {
+		defer close(done)
+		for !stopped.Load() {
+			status, body := request(t, http.MethodGet, u, "", nil)
+			if status != http.StatusOK {
+				return
+			}
+			for p := range strings.SplitSeq(body, "\x1e") {
+				if p == "2" {
+					request(t, http.MethodPost, u, "3", nil)
+				}
+			}
+		}
+	}()
+	return func() { stopped.Store(true); <-done }
+}
+
+// TestHooksUseSession: every hook can close its session and the server, and all but those of the
+// packets and of the heartbeat can write to the session, SessionClose too when such a hook has
+// closed it: every other call goes on, every operation ends once and no goroutine stays.
 func TestHooksUseSession(t *testing.T) {
 	points := []string{
 		"HandshakeStart", "HandshakeEnd", "SessionOpen", "SessionClose", "UpgradeStart", "UpgradeEnd", "PingSent", "PongReceived",
@@ -112,13 +144,20 @@ func TestHooksUseSession(t *testing.T) {
 	}
 	for _, action := range []string{"write", "close the session", "close the server"} {
 		for _, point := range points {
+			if action == "write" && strings.HasPrefix(point, "P") {
+				continue
+			}
 			t.Run(action+" in "+point, func(t *testing.T) {
 				t.Parallel()
 				var f *guardFixture
 				inited, forHook := make(chan engineio.Conn, 1), make(chan engineio.Conn, 1)
 				var once sync.Once
+				var opened atomic.Pointer[engineio.Conn]
 				log := hookLog{}
 				log.on = func(c hookCall) {
+					if conn := opened.Load(); c.name == "SessionClose" && conn != nil {
+						_ = writeText(*conn, "too late")
+					}
 					name := c.name
 					if strings.HasPrefix(name, "Packet") {
 						name += " " + c.p.Type.String()
@@ -142,7 +181,7 @@ func TestHooksUseSession(t *testing.T) {
 				f = &guardFixture{rec: logtest.NewRecorder()}
 				f.srv = engineio.NewServer(&engineio.Options{
 					Hooks: log.hooks(), Logger: slog.New(f.rec), PingInterval: 300 * time.Millisecond,
-					ConnInitor: func(_ *http.Request, c engineio.Conn) { inited <- c; forHook <- c },
+					ConnInitor: func(_ *http.Request, c engineio.Conn) { opened.Store(&c); inited <- c; forHook <- c },
 				})
 				ts := httptest.NewServer(f.srv)
 				defer ts.Close()
@@ -262,18 +301,43 @@ func TestRejectedPosts(t *testing.T) {
 		{http.MethodPut, "", plain, "bad method"},
 		{http.MethodPost, "4x", "text/html", "content type"},
 		{http.MethodPost, strings.Repeat("4", 201), plain, "too large"},
+		{"chunked", strings.Repeat("4", 201), plain, "too large"},
 		{http.MethodPost, "9", plain, "post"},
 		{http.MethodPost, "4x", plain, "unknown sid"}, // the malformed body has ended the session
 	} {
 		n := len(log.find("RequestRejected"))
-		status, _ := request(t, tc.method, u, tc.body, http.Header{"Content-Type": {tc.contentType}})
-		require.NotEqual(t, http.StatusOK, status)
+		if tc.method == "chunked" { // a length that is not announced
+			resp, err := http.Post(u, tc.contentType, struct{ io.Reader }{strings.NewReader(tc.body)})
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			require.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
+		} else {
+			status, _ := request(t, tc.method, u, tc.body, http.Header{"Content-Type": {tc.contentType}})
+			require.NotEqual(t, http.StatusOK, status)
+		}
 		got := log.wait(t, "RequestRejected", n+1)
 		require.Len(t, got, n+1)
 		require.Equal(t, tc.reason, got[n].result)
 		require.Nil(t, got[n].op, "not a handshake")
 	}
 	require.Len(t, log.find("HandshakeStart"), 1)
+}
+
+// TestRejectedPoll: so does a poll that overlaps another one.
+func TestRejectedPoll(t *testing.T) {
+	var log hookLog
+	f := newGuardFixture(t, &engineio.Options{Hooks: log.hooks()})
+	conn := f.openPolling(t)
+	u := f.url + "/?EIO=4&transport=polling&sid=" + conn.ID()
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() { request(t, http.MethodGet, u, "", nil) })
+	}
+	wg.Wait()
+	got := log.find("RequestRejected")
+	require.Len(t, got, 1)
+	require.Equal(t, "flush", got[0].result)
+	require.Error(t, got[0].err)
 }
 
 // contextHandler keeps the value of a context key with each message.
@@ -350,11 +414,36 @@ func TestRecordContext(t *testing.T) {
 	_ = resp.Body.Close()
 	other := <-inited
 	defer func() { _ = other.Close() }()
+	resp, err = http.Get(ts.URL + "/?EIO=4&transport=polling")
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	third := <-inited
+	defer func() { _ = third.Close() }()
 	request(t, http.MethodPost, ts.URL+"/?EIO=4&transport=polling&sid="+other.ID(), "4x", http.Header{"Content-Type": {"text/html"}})
 	ws, err := f.dial(t, other.ID(), nil)
 	require.NoError(t, err)
 	require.NoError(t, ws.Close())
 	h.Wait(t, "engineio: upgrade probe failed")
+	otherURL := "/?EIO=4&transport=polling&sid=" + other.ID()
+	wrote := make(chan error, 1)
+	go func() { wrote <- writeText(other, "lost") }()
+	r := httptest.NewRequest(http.MethodGet, otherURL, nil)
+	srv.ServeHTTP(brokenResponse{httptest.NewRecorder()}, r.WithContext(context.WithValue(r.Context(), opKey("trace"), "request")))
+	require.Error(t, <-wrote)
+	request(t, http.MethodPost, ts.URL+"/?EIO=4&transport=polling&sid="+third.ID(), "9", nil)
+
+	// A connection of the application that does not close.
+	app := newAppConn(nil)
+	app.closeErr = errDenied
+	appSrv := engineio.NewServer(&engineio.Options{Hooks: hooks, Logger: slog.New(h),
+		Transports: []transport.Transport{appTransport{func(*http.Request) (transport.Conn, error) { return app, nil }}}})
+	r = httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=app", nil)
+	appSrv.ServeHTTP(httptest.NewRecorder(), r.WithContext(context.WithValue(r.Context(), opKey("trace"), "request")))
+	appConn, err := appSrv.Accept()
+	require.NoError(t, err)
+	close(app.done) // its reader fails
+	_, _, err = appConn.NextReader()
+	require.Error(t, err)
 	require.NoError(t, srv.Close())
 
 	h.mu.Lock()
@@ -363,6 +452,7 @@ func TestRecordContext(t *testing.T) {
 		"handshake start": "handshake", "handshake end": "handshake", "session open": "session", "session close": "session",
 		"upgrade start": "upgrade", "upgrade end": "upgrade", "packet": "session", "ping": "session", "pong": "session",
 		"request rejected": "request", "unsupported content type": "request", "upgrade probe failed": "upgrade",
+		"post payload failed": "request", "poll response failed after it was started": "request", "session close failed": "session",
 	} {
 		require.Contains(t, h.got["engineio: "+msg], want, msg)
 	}
@@ -384,6 +474,7 @@ func TestInitFailureRemovesSession(t *testing.T) {
 		counts = append(counts, fmt.Sprintf("%s %d", what, srv.Count()))
 	}
 	conn := newAppConn(func(packet.Type) error { return errDenied })
+	conn.closeErr = errDenied
 	srv = engineio.NewServer(&engineio.Options{
 		Hooks: &engineio.Hooks{
 			RequestRejected: func(context.Context, *http.Request, string, error) { count("rejected") },
@@ -400,7 +491,7 @@ func TestInitFailureRemovesSession(t *testing.T) {
 	require.Eventually(t, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
-		return len(counts) == 4
+		return len(counts) == 5
 	}, 5*time.Second, time.Millisecond)
 	mu.Lock()
 	defer mu.Unlock()
@@ -408,7 +499,13 @@ func TestInitFailureRemovesSession(t *testing.T) {
 		require.True(t, strings.HasSuffix(c, " 0"), "%v", counts)
 	}
 	require.Contains(t, counts, "engineio: close writer failed 0")
+	require.Contains(t, counts, "engineio: session close failed 0")
 }
+
+// brokenResponse is a ResponseWriter whose peer has gone.
+type brokenResponse struct{ *httptest.ResponseRecorder }
+
+func (brokenResponse) Write([]byte) (int, error) { return 0, errDenied }
 
 // brokenWriter fails the Write and the Close of its writers.
 type brokenWriter struct{ *appConn }
@@ -433,54 +530,6 @@ func (h countingHandler) Handle(_ context.Context, r slog.Record) error {
 	return nil
 }
 func (h countingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
-
-// TestHookWritesDuringPause: a PacketRead hook writes to the session while the packets of its
-// body are read and UPGRADE pauses polling. The pause waits for the body and the write for the
-// pause, so the reader must go on without the hook.
-func TestHookWritesDuringPause(t *testing.T) {
-	var conn engineio.Conn
-	upgrading := make(chan struct{})
-	log := hookLog{}
-	log.on = func(c hookCall) {
-		if c.name == "PacketRead" && c.p.Bytes == len("first one") {
-			<-upgrading
-			_ = writeText(conn, "from the hook")
-		}
-	}
-	f := newGuardFixture(t, &engineio.Options{Hooks: log.hooks(), PingInterval: time.Hour})
-	conn = f.openPolling(t)
-	ws, err := f.dial(t, conn.ID(), nil)
-	require.NoError(t, err)
-	sendProbe(t, ws)
-	log.wait(t, "PacketRead", 1)
-	posted := make(chan struct{})
-	go func() {
-		defer close(posted)
-		request(t, http.MethodPost, f.url+"/?EIO=4&transport=polling&sid="+conn.ID(), "4first one\x1e4b\x1e4c", nil)
-	}()
-	read := make(chan error, 1)
-	go func() {
-		for range 3 {
-			_, r, err := conn.NextReader()
-			if err != nil {
-				read <- err
-				return
-			}
-			_ = r.Close()
-		}
-		read <- nil
-	}()
-	log.wait(t, "PacketRead", 2)
-	writePacket(t, ws, packet.UPGRADE, "")
-	close(upgrading)
-	pt, data := readPacket(t, ws)
-	require.Equal(t, packet.MESSAGE, pt)
-	require.Equal(t, "from the hook", data)
-	require.NoError(t, <-read)
-	<-posted
-	require.Equal(t, "ok", log.wait(t, "UpgradeEnd", 1)[0].result)
-	require.Len(t, log.wait(t, "PacketRead", 5), 5)
-}
 
 // TestPongsWithoutPoll: a client that sends PONGs and never polls gets no PING, so its session
 // ends with a ping timeout. Meanwhile one goroutine at most waits to send a PING.

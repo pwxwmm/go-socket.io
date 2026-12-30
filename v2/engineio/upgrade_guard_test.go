@@ -104,7 +104,9 @@ func engineGoroutines(skip map[string]string) map[string]string {
 func newGuardFixture(t *testing.T, opts *engineio.Options, wrap ...func(http.Handler) http.Handler) *guardFixture {
 	before := engineGoroutines(nil)
 	f := &guardFixture{rec: logtest.NewRecorder()}
-	opts.Logger = slog.New(f.rec)
+	if opts.Logger == nil {
+		opts.Logger = slog.New(f.rec)
+	}
 	f.srv = engineio.NewServer(opts)
 	var h http.Handler = f.srv
 	for _, w := range wrap {
