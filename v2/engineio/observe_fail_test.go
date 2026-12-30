@@ -2,12 +2,26 @@ package engineio_test
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/session"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 )
 
 // TestUncomparableContexts: contexts of a type that cannot be compared open a session, and their
@@ -35,4 +49,211 @@ func TestUncomparableContexts(t *testing.T) {
 			}
 		})
 	}
+}
+
+// failAfter is a loopConn whose writes fail once on is set.
+type failAfter struct {
+	*loopConn
+	on *atomic.Bool
+}
+
+func (c failAfter) Write(p []byte) (int, error) {
+	if c.on.Load() {
+		return 0, errDenied
+	}
+	return c.loopConn.Write(p)
+}
+
+// TestPacketWriteFailed: a packet that is given to the network has its PacketWrite when the write
+// fails too, that of OPEN included.
+func TestPacketWriteFailed(t *testing.T) {
+	open := func(t *testing.T, log *hookLog, transport string, w http.ResponseWriter) (*engineio.Server, engineio.Conn) {
+		srv := engineio.NewServer(&engineio.Options{Hooks: log.hooks(), Logger: slog.New(slog.DiscardHandler)})
+		t.Cleanup(func() { _ = srv.Close() })
+		r := httptest.NewRequest(http.MethodGet, "/?EIO=4&transport="+transport, nil)
+		setHandshakeHeaders(r)
+		srv.ServeHTTP(w, r)
+		if log.wait(t, "HandshakeEnd", 1)[0].result != "ok" {
+			return srv, nil
+		}
+		conn, err := srv.Accept()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		return srv, conn
+	}
+	t.Run("OPEN", func(t *testing.T) {
+		var log hookLog
+		_, conn := open(t, &log, "polling", brokenResponse{httptest.NewRecorder()})
+		require.Nil(t, conn)
+		require.Equal(t, packet.OPEN, log.wait(t, "PacketWrite", 1)[0].p.Type)
+	})
+	t.Run("polling", func(t *testing.T) {
+		var log hookLog
+		srv, conn := open(t, &log, "polling", httptest.NewRecorder())
+		wrote := make(chan error, 1)
+		go func() { wrote <- writeText(conn, "lost") }()
+		srv.ServeHTTP(brokenResponse{httptest.NewRecorder()}, httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=polling&sid="+conn.ID(), nil))
+		require.ErrorIs(t, <-wrote, errDenied)
+		require.Equal(t, "message text 4 polling", packets(log.wait(t, "PacketWrite", 2))[1])
+	})
+	t.Run("websocket", func(t *testing.T) {
+		var log hookLog
+		on := new(atomic.Bool)
+		_, conn := open(t, &log, "websocket", hijackable{httptest.NewRecorder(), failAfter{&loopConn{frame: []byte{0}}, on}})
+		on.Store(true)
+		require.ErrorIs(t, writeText(conn, "lost"), errDenied)
+		require.Equal(t, "message text 4 websocket", packets(log.wait(t, "PacketWrite", 2))[1])
+	})
+}
+
+// TestHookErrorsBounded: the errors of UpgradeEnd and SessionClose are at most 1024 bytes long too.
+func TestHookErrorsBounded(t *testing.T) {
+	long := fmt.Errorf("%s: %w", strings.Repeat("e", 2000), errDenied)
+	var log hookLog
+	fails := func(*http.Request) (transport.Conn, error) { return nil, long }
+	broken := newAppConn(func(pt packet.Type) error {
+		if pt == packet.MESSAGE {
+			return long
+		}
+		return nil
+	})
+	srv := engineio.NewServer(&engineio.Options{Hooks: log.hooks(), Logger: slog.New(slog.DiscardHandler), Transports: []transport.Transport{
+		appTransport{func(*http.Request) (transport.Conn, error) { return broken, nil }}, namedApp{appTransport{fails}, "other"},
+	}})
+	defer func() { _ = srv.Close() }()
+	srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=app", nil))
+	conn, err := srv.Accept()
+	require.NoError(t, err)
+	srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=other&sid="+conn.ID(), nil))
+	require.ErrorIs(t, writeText(conn, "x"), errDenied)
+	require.NoError(t, conn.Close())
+	for _, name := range []string{"UpgradeEnd", "SessionClose"} {
+		got := log.wait(t, name, 1)[0]
+		require.Len(t, got.err.Error(), 1024, name)
+		require.ErrorIs(t, got.err, errDenied)
+	}
+}
+
+// namedApp is an appTransport with another name.
+type namedApp struct {
+	appTransport
+	name string
+}
+
+func (n namedApp) Name() string { return n.name }
+
+// TestFailedOpenKeepsOther: a session whose OPEN fails after another one has taken its ID does not
+// remove that one from the server.
+func TestFailedOpenKeepsOther(t *testing.T) {
+	var log hookLog
+	entered, release := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	first.Store(true)
+	srv := engineio.NewServer(&engineio.Options{Hooks: log.hooks(), Logger: slog.New(slog.DiscardHandler), SessionIDGenerator: sameIDs{},
+		Transports: []transport.Transport{appTransport{func(*http.Request) (transport.Conn, error) {
+			if !first.CompareAndSwap(true, false) {
+				return newAppConn(nil), nil
+			}
+			return newAppConn(func(packet.Type) error { close(entered); <-release; return errDenied }), nil
+		}}}})
+	defer func() { _ = srv.Close() }()
+	get := func() {
+		srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=app", nil))
+	}
+	get()
+	<-entered
+	get()
+	conn, err := srv.Accept()
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	close(release)
+	require.Equal(t, "init", log.wait(t, "HandshakeEnd", 2)[1].result)
+	require.Equal(t, 1, srv.Count())
+}
+
+// answering is a ResponseWriter that calls f before its answer.
+type answering struct {
+	*httptest.ResponseRecorder
+	f func()
+}
+
+func (w answering) WriteHeader(status int) { w.f(); w.ResponseRecorder.WriteHeader(status) }
+
+// TestRefusedUpgradeFreesSession: a client that has the answer to a refused upgrade can upgrade
+// again at once.
+func TestRefusedUpgradeFreesSession(t *testing.T) {
+	var log hookLog
+	srv := engineio.NewServer(&engineio.Options{Hooks: log.hooks(), Logger: slog.New(slog.DiscardHandler), Transports: []transport.Transport{
+		polling.Default, appTransport{func(*http.Request) (transport.Conn, error) { return nil, errDenied }},
+	}})
+	defer func() { _ = srv.Close() }()
+	srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=polling", nil))
+	conn, err := srv.Accept()
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	free := false
+	srv.ServeHTTP(answering{httptest.NewRecorder(), func() {
+		if free = internal.ReserveUpgrade(conn.(*session.Session), time.Second); free {
+			internal.ReleaseUpgrade(conn.(*session.Session))
+		}
+	}}, httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=app&sid="+conn.ID(), nil))
+	require.True(t, free)
+	require.Equal(t, "rejected", log.find("UpgradeEnd")[0].result)
+}
+
+// TestHooksCopied: a server keeps the hooks that it was given.
+func TestHooksCopied(t *testing.T) {
+	var log hookLog
+	hooks := log.hooks()
+	f := newGuardFixture(t, &engineio.Options{Hooks: hooks})
+	*hooks = engineio.Hooks{}
+	require.NoError(t, f.openPolling(t).Close())
+	require.Len(t, log.find("HandshakeStart", "HandshakeEnd", "SessionOpen", "SessionClose", "PacketWrite"), 5)
+}
+
+// appPolling is polling with its connections in a type of the application.
+type appPolling struct{ *polling.Transport }
+
+func (p appPolling) Accept(w http.ResponseWriter, r *http.Request) (transport.Conn, error) {
+	c, err := p.Transport.Accept(w, r)
+	if err != nil {
+		return nil, err
+	}
+	return appPoll{c, c.(pollConn)}, nil
+}
+
+type pollConn interface {
+	http.Handler
+	Pause()
+	Resume()
+	WriteBatch(func() []payload.Packet) (int, error)
+	SetUpgrading(bool)
+	Closed() bool
+}
+
+type appPoll struct {
+	transport.Conn
+	pollConn
+}
+
+// TestAppPollingPackets: such a connection has PacketWrite for batches and for the NOOPs of an
+// upgrade too.
+func TestAppPollingPackets(t *testing.T) {
+	var log hookLog
+	f := newGuardFixture(t, &engineio.Options{Hooks: log.hooks(), Transports: []transport.Transport{appPolling{polling.Default}, websocket.Default}})
+	conn := f.openPolling(t)
+	stop := f.poll(t, conn)
+	n, err := conn.(engineio.BatchWriter).WriteBatch(func() []payload.Packet {
+		return []payload.Packet{{Frame: frame.String, Type: packet.MESSAGE, Data: []byte("one")}, {Frame: frame.Binary, Type: packet.MESSAGE, Data: []byte{1, 2}}}
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, n)
+	require.Equal(t, []string{"message text 3 polling", "message binary 2 polling"}, packets(log.find("PacketWrite"))[1:])
+	ws, err := f.dial(t, conn.ID(), nil)
+	require.NoError(t, err)
+	sendProbe(t, ws)
+	stop()
+	writePacket(t, ws, packet.UPGRADE, "")
+	log.wait(t, "UpgradeEnd", 1)
+	require.Contains(t, packets(log.wait(t, "PacketWrite", 5)), "noop text 0 polling")
 }
