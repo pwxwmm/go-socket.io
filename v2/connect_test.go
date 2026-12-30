@@ -1917,7 +1917,7 @@ func TestHeartbeatWhileBlocked(t *testing.T) {
 				}
 				answers, pings := 0, 0
 				for answers < 4 || pings < beats {
-					for _, m := range p.poll() {
+					for _, m := range p.raw() {
 						if m == "2" {
 							pings++
 							require.Equal(t, http.StatusOK, p.post("3"))
@@ -1957,11 +1957,13 @@ func TestHeartbeatWhileBlocked(t *testing.T) {
 		entered, release := make(chan struct{}), make(chan struct{})
 		require.NoError(t, n.OnDisconnect(func(context.Context, *Socket, string) { close(entered); <-release }))
 		defer close(release)
-		p, _ := f.connectPoller()
+		p := f.poller()
+		f.waitStack("(*Session).ping(") // the PING waits for a poll and precedes the CONNECT ack
+		f.join(p)
 		p.post("41")
 		receive(t, entered)
 		for pings := 0; pings < beats; pings++ {
-			require.Equal(t, []string{"2"}, p.poll())
+			require.Equal(t, []string{"2"}, p.raw())
 			require.Equal(t, http.StatusOK, p.post("3"))
 		}
 	})
