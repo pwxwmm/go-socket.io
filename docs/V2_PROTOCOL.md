@@ -311,14 +311,19 @@ Deliberate differences from the Node.js parser:
 
 ## Implemented in `v2/`: Socket.IO sessions of the server
 
-The `v2/` root package, stage 2.3S S1a. A session carries the packets of all namespaces of
+The `v2/` root package, stages S1a and SC of 2.3S. A session carries the packets of all namespaces of
 one client. Compared with `socket.io` 4.8.4 on `engine.io` 6.6.13, with `socket.io-client`
 4.8.4 over websocket, over polling and with the upgrade.
 
 - A CONNECT to a namespace that the application has created is answered
-  `0<namespace>,{"sid":"..."}` with an ID of its own; its payload is not used yet. A CONNECT
+  `0<namespace>,{"sid":"..."}` with an ID of its own, once the middleware and `OnConnect` have
+  accepted it. The middleware gets its payload, `auth` in Node. A CONNECT
   to another name is answered with CONNECT_ERROR `{"message":"Invalid namespace"}`, as by
   Node.
+- An error of a middleware is answered with CONNECT_ERROR `{"message":"<text of the error>"}`.
+  A CONNECT that the client sends when it reads the answer is accepted.
+- `Socket.Disconnect` in `OnConnect` gives the client the CONNECT ack, the events sent before
+  and then the DISCONNECT, as `disconnect()` in the `connection` handler of Node does.
 - `Socket.Disconnect` sends a DISCONNECT behind the packets already sent. A client that
   sends a CONNECT when it reads the DISCONNECT is connected again.
 - The messages queued when the client polls go out in one response, as from Node.
@@ -331,6 +336,39 @@ one client. Compared with `socket.io` 4.8.4 on `engine.io` 6.6.13, with `socket.
 
 Differences from the Node server:
 
+- `OnConnect` runs before the CONNECT ack and can reject the client; the `connection` handler
+  of Node runs after the ack and cannot. The client's `connect` event therefore waits for
+  `OnConnect`, an acknowledgement that `OnConnect` waits for never arrives, and `OnDisconnect`
+  also runs for a client that got no ack when `OnConnect` returned nil after its socket had
+  ended.
+- `Socket.Disconnect` in a middleware rejects the client with a CONNECT_ERROR
+  `socketio: socket closed`. In Node `disconnect()` does nothing there and the client connects.
+- The message of a CONNECT_ERROR is cut to 1 KiB of UTF-8, and it carries no `data`.
+- The callbacks of a CONNECT have `Options.ConnectTimeout` (10 s), after which the client gets
+  a CONNECT_ERROR `context deadline exceeded`. Node has no limit.
+- At most `Options.MaxConcurrentConnects` (4) CONNECTs of a session run their callbacks at a
+  time and 64 wait; one more, or one whose payload exceeds `Options.HandlerQueueBytes` together
+  with those that wait or run, gets a CONNECT_ERROR `too many concurrent connects`. A CONNECT
+  that has waited for `ConnectTimeout` closes the session with `handler queue full`. Node runs
+  the middleware of every CONNECT at once: of 70 namespaces that a client opens at once, with a
+  middleware of 30 ms, Node connects 70 and this server 68.
+- A namespace is pending from the CONNECT of the client to its answer. A second CONNECT ends
+  the first one without an answer and is checked with its own payload, so `disconnect()`
+  followed by `connect()`, or `manager.socket("/b")` followed by `connect()`, gives one `connect`
+  and one socket. Node answers both and keeps two sockets.
+- A DISCONNECT for a pending namespace ends its CONNECT without an answer, and an EVENT or ACK
+  is dropped. Node closes the session for each of them, with the reason `forced close` for the
+  sockets it has and none for the pending one. `socket.io-client` sends none of them before it
+  has read the ack.
+- In three cases the server keeps a socket that the client has given up, as Node does, because
+  a packet does not say to which CONNECT it belongs:
+  - `disconnect()` during a pending CONNECT: the client sends nothing and ignores the ack.
+  - `disconnect()` and `connect()` during a pending CONNECT, whose CONNECT_ERROR is on its way:
+    the client reads the CONNECT_ERROR as the answer to the second CONNECT and ignores the ack.
+  - The same when a DISCONNECT of the server is on its way.
+
+  The next CONNECT of the client for that namespace closes the session, after which all its
+  namespaces connect again; without one the socket ends with the session.
 - An EVENT or ACK for a namespace that is not connected is dropped once the client has sent
   a CONNECT, because it can cross a DISCONNECT of the server; Node closes the session. Before
   the first CONNECT both close it.
@@ -408,7 +446,7 @@ Socket.IO v4 → v5:
 | --- | --- | --- |
 | Root namespace | server connects `/` automatically | client must send `0`; server replies `0{"sid":"..."}` |
 | Socket id | engine `sid` for `/`; `<namespace>#<engine sid>` elsewhere | separate id per (connection, namespace) |
-| CONNECT payload | none | optional JSON auth object: `0/admin,{"token":"abc"}`, which the server does not use yet |
+| CONNECT payload | none | optional JSON auth object: `0/admin,{"token":"abc"}` |
 | Connection error | type 4 ERROR, string | type 4 CONNECT_ERROR, object `{"message","data"}` |
 | DISCONNECT | `1/nsp` | `1/nsp,` |
 | Binary attachments | placeholder objects | unchanged |
