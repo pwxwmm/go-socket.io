@@ -341,11 +341,19 @@ Differences from the Node server:
   `OnConnect`, an acknowledgement that `OnConnect` waits for never arrives, and `OnDisconnect`
   also runs for a client that got no ack when `OnConnect` returned nil after its socket had
   ended.
+- What the application sends to a socket in a middleware waits behind the CONNECT ack, so the
+  client gets its `connect` first, and it is discarded when the client is rejected. Node writes
+  it at once: its client keeps it until the ack and emits it before `connect`, also when a
+  CONNECT_ERROR and a second `connect()` came in between.
 - `Socket.Disconnect` in a middleware rejects the client with a CONNECT_ERROR
   `socketio: socket closed`. In Node `disconnect()` does nothing there and the client connects.
 - The message of a CONNECT_ERROR is cut to 1 KiB of UTF-8, and it carries no `data`.
 - The callbacks of a CONNECT have `Options.ConnectTimeout` (10 s), after which the client gets
-  a CONNECT_ERROR `context deadline exceeded`. Node has no limit.
+  a CONNECT_ERROR `context deadline exceeded` and does not try again by itself; the other
+  namespaces of the client go on. Node has no limit for a middleware, but closes a session
+  that has joined no namespace after its `connectTimeout` (45 s). A slow middleware therefore
+  delays the `connect` of a client that has joined another namespace, and a client that opens
+  only this one gets `transport close`, no `connect_error`, and reconnects without end.
 - At most `Options.MaxConcurrentConnects` (4) CONNECTs of a session run their callbacks at a
   time and 64 wait; one more, or one whose payload exceeds `Options.HandlerQueueBytes` together
   with those that wait or run, gets a CONNECT_ERROR `too many concurrent connects`. A CONNECT
@@ -357,8 +365,9 @@ Differences from the Node server:
   followed by `connect()`, or `manager.socket("/b")` followed by `connect()`, gives one `connect`
   and one socket. Node answers both and keeps two sockets.
 - A DISCONNECT for a pending namespace ends its CONNECT without an answer, and an EVENT or ACK
-  is dropped. Node closes the session for each of them, with the reason `forced close` for the
-  sockets it has and none for the pending one. `socket.io-client` sends none of them before it
+  is dropped. Node closes the session for each of them, with the reason `forced close`, over
+  polling with no poll waiting `forced server close`, for the sockets it has and none for the
+  pending one. `socket.io-client` sends none of them before it
   has read the ack.
 - In three cases the server keeps a socket that the client has given up, as Node does, because
   a packet does not say to which CONNECT it belongs:
@@ -385,8 +394,16 @@ Differences from the Node server:
   client reconnect. A client that called `disconnect()` and `connect()` on the namespace in
   that moment has usually read the server's DISCONNECT by then: the namespace stays
   disconnected with `io server disconnect`, as with Node. Otherwise it reconnects too.
-- The order of the answers to CONNECTs for different namespaces is not a contract. The server
-  answers in the order of arrival; Node can send a CONNECT_ERROR before an earlier ack.
+- `disconnect()` followed by `connect()` on a connected namespace sends a DISCONNECT and a
+  CONNECT in a row. This server ends the socket and connects a new one, and the session goes
+  on: in 180 of 180 runs over websocket, polling and after an upgrade. Node often closes the
+  session, and every namespace of the client reconnects: over websocket in 25 of 30 runs, and
+  in 9 of 30 with a middleware of 100 ms; after an upgrade in 5 and 8 of 30; over polling in
+  none.
+- The order of the answers to CONNECTs for different namespaces is not a contract. The CONNECTs
+  get their slots in the order of arrival, and each is answered when its callbacks have
+  returned; a namespace without callbacks is answered when it gets its slot, and a refused
+  CONNECT at once. Node can send a CONNECT_ERROR before an earlier ack too.
 - There is no `connectTimeout`: a session that joins no namespace is kept while its
   heartbeat lives, where Node closes it after 45 s.
 - The outbound queue is limited: `Options.OutboundQueueGroups` (1024 messages) and
@@ -421,7 +438,8 @@ Differences from the Node server:
   sends it first, so its client still reads, for example, a CONNECT_ERROR that the violation
   follows. Node gives `forced close`; over polling with no poll waiting it gives `forced
   close` for a malformed packet when the next poll arrives, and `forced server close` for a
-  CONNECT for a connected namespace, a DISCONNECT for one that is not and a CONNECT_ERROR.
+  CONNECT for a connected namespace, a DISCONNECT, EVENT or ACK for one that is not and a
+  CONNECT_ERROR.
   For a message over `maxHttpBufferSize` it gives `transport error`, and none for a session
   without a socket.
 

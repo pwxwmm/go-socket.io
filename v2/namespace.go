@@ -148,8 +148,9 @@ func (n *Namespace) OnConnect(f func(ctx context.Context, s *Socket) error) erro
 // registration returns an error.
 //
 // It is the counterpart of OnConnect: it runs exactly once for each socket whose OnConnect
-// returned nil or, on a namespace without OnConnect, that was connected. It does not run for
-// a client that was rejected. It runs after every other callback of the socket has returned.
+// returned nil or, on a namespace without OnConnect, that was connected. It does not run when
+// a middleware or OnConnect returned an error. A client that was rejected at
+// Options.ConnectTimeout gets it when OnConnect returns nil after that. It runs after every other callback of the socket has returned.
 // The socket has left its rooms, and its context has ended; ctx has the values of
 // Socket.Context and is not cancelled.
 //
