@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
@@ -524,6 +526,85 @@ func TestConnectTask(t *testing.T) {
 type textError func() string
 
 func (e textError) Error() string { return e() }
+
+// brokenAdapter panics in one method, with a lock of its own held.
+type brokenAdapter struct {
+	Adapter
+	method string
+	mu     sync.Mutex
+}
+
+func (a *brokenAdapter) call(method string) {
+	a.mu.Lock()
+	if method == a.method {
+		panic("the adapter failed in " + method)
+	}
+	a.mu.Unlock()
+}
+
+func (a *brokenAdapter) AddAll(sid SocketID, rooms []Room) {
+	a.call("AddAll")
+	a.Adapter.AddAll(sid, rooms)
+}
+
+func (a *brokenAdapter) DelAll(sid SocketID) {
+	a.call("DelAll")
+	a.Adapter.DelAll(sid)
+}
+
+// panicCase selects what the process that TestConnectPanic starts does.
+const panicCase = "SOCKETIO_TEST_CONNECT_PANIC"
+
+// TestConnectPanic: a panic of the application or of its adapter in a CONNECT task ends the
+// process with that panic, whatever lock is held. Each case runs in a process of its own.
+func TestConnectPanic(t *testing.T) {
+	cases := map[string]struct {
+		method     string // of the adapter
+		middleware func(ctx context.Context) error
+		message    string
+	}{
+		"AddAll":                 {"AddAll", func(context.Context) error { return nil }, "the adapter failed in AddAll"},
+		"AddAll of no callback":  {"AddAll", nil, "the adapter failed in AddAll"},
+		"DelAll":                 {"DelAll", func(context.Context) error { return nil }, "the adapter failed in DelAll"},
+		"DelAll at the deadline": {"DelAll", func(context.Context) error { return nil }, "the adapter failed in DelAll"},
+		"middleware":             {"", func(context.Context) error { panic("the middleware failed") }, "the middleware failed"},
+	}
+	if name := os.Getenv(panicCase); name != "" {
+		tt := cases[name]
+		timeout := time.Hour
+		if name == "DelAll at the deadline" {
+			timeout = 50 * time.Millisecond
+		}
+		f := start(t, Options{ConnectTimeout: timeout, Adapter: func(ctx context.Context, n *Namespace) (Adapter, error) {
+			a, err := memoryAdapterFactory(ctx, n)
+			return &brokenAdapter{Adapter: a, method: tt.method}, err
+		}})
+		n := f.namespace("/")
+		if tt.middleware != nil {
+			f.use(n, func(ctx context.Context, _ *Socket, _ json.RawMessage) error { return tt.middleware(ctx) })
+			f.onConnect(n, func(ctx context.Context, _ *Socket) error {
+				if timeout != time.Hour {
+					select {} // the timer of the task ends the socket
+				}
+				return errors.New("rejected")
+			})
+		}
+		f.dial(nil).send("0")
+		select {} // the parent stops a process that does not end
+	}
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(bg, time.Minute) // only a hang reaches it
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestConnectPanic$")
+			cmd.Env = append(os.Environ(), panicCase+"="+name)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, ctx.Err(), "the process went on: %s", out)
+			require.Error(t, err)
+			require.Contains(t, string(out), "panic: "+tt.message)
+		})
+	}
+}
 
 func TestConnectQueue(t *testing.T) {
 	t.Run("order and bound", func(t *testing.T) {

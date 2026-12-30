@@ -254,22 +254,28 @@ func rejection(nsp, message string) group {
 // answer or without one (Socket.finish), at the deadline at the latest; its slot stays in
 // use until connect returns. OnError (S2) follows the rejection of OnConnect here.
 func (s *Socket) connect() {
-	defer s.ses.vacate(s)
 	if s.calls.middleware == nil && s.calls.onConnect == nil {
 		if s.advance(true) {
 			s.open()
 		}
+		s.ses.vacate(s)
 		return
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, s.nsp.srv.opts.ConnectTimeout)
-	defer cancel()
-	defer context.AfterFunc(ctx, func() { s.expire(ctx) })()
-
+	stop := context.AfterFunc(ctx, func() { s.expire(ctx) })
 	returned := false
 	defer func() {
-		if !returned { // by runtime.Goexit
-			s.reject(reasonServerDisconnect, errCallbackExited)
+		if !returned {
+			// A panic of the application or of its adapter ends the process. Nothing else is
+			// done first: the code that panics can hold a lock, s.mu and its own included.
+			if cause := recover(); cause != nil {
+				panic(cause)
+			}
+			s.reject(reasonServerDisconnect, errCallbackExited) // by runtime.Goexit
 		}
+		stop()
+		cancel()
+		s.ses.vacate(s)
 	}()
 	s.callback(ctx)
 	returned = true
