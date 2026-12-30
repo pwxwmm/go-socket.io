@@ -89,12 +89,15 @@ func (h *Recorder) Find(msg string) (out []map[string]string) {
 	return out
 }
 
-// engineCode matches a stack frame of an engineio package; testCode one of package testing,
-// which the goroutine of a test, a benchmark or TestMain has.
-var (
-	engineCode = regexp.MustCompile(`go-socket\.io/v2/engineio[./]`)
-	testCode   = regexp.MustCompile(`(?m)^testing\.`)
-)
+// testCode matches a stack frame of package testing, which the goroutine of a test, a
+// benchmark or TestMain has.
+var testCode = regexp.MustCompile(`(?m)^testing\.`)
+
+// engineCode reports whether stack has a frame of an engineio package.
+func engineCode(stack string) bool {
+	const path = "go-socket.io/v2/engineio"
+	return strings.Contains(stack, path+".") || strings.Contains(stack, path+"/")
+}
 
 // Quiesce waits until no goroutine runs code of an engineio package, except the goroutines of
 // the tests themselves, and fails t when one still does after 5 seconds. A client that a test
@@ -123,7 +126,7 @@ func engineGoroutines() (out []string) {
 		buf = make([]byte, 2*len(buf))
 	}
 	for _, g := range strings.Split(string(buf[:n]), "\n\n") {
-		if engineCode.MatchString(g) && !testCode.MatchString(g) {
+		if engineCode(g) && !testCode.MatchString(g) {
 			out = append(out, g)
 		}
 	}
