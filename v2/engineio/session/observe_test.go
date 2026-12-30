@@ -358,6 +358,19 @@ func TestObservedReaderFails(t *testing.T) {
 	require.ErrorIs(t, err, errWriteFailed)
 }
 
+// TestObservedWriterClosedTwice: a second Close of the writer of an application's transport is no
+// second packet.
+func TestObservedWriterClosedTwice(t *testing.T) {
+	f := flowOf(func(int) {})
+	w := &packetCopy{WriteCloser: struct {
+		io.Writer
+		io.Closer
+	}{io.Discard, io.NopCloser(nil)}, f: f}
+	require.NoError(t, w.Close())
+	require.NoError(t, w.Close())
+	require.Equal(t, int32(1), f.pending.Load())
+}
+
 // TestFlowCopiesBorrowed: the redactor gets a borrowed payload as it was when it was written,
 // also when the owner has changed it since.
 func TestFlowCopiesBorrowed(t *testing.T) {
