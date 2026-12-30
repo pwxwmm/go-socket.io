@@ -151,6 +151,14 @@ func (e ends) none(t testing.TB) {
 	}
 }
 
+// socketOf returns the socket of a namespace of ses, whose ID is id.
+func (f *fixture) socketOf(ses *session, nsp string, id SocketID) *Socket {
+	f.t.Helper()
+	s := f.socket(ses, nsp)
+	require.Equal(f.t, id, s.ID())
+	return s
+}
+
 // idle waits until no callback of the application runs.
 func (f *fixture) idle() {
 	f.t.Helper()
@@ -772,13 +780,91 @@ func TestConnectReplaced(t *testing.T) {
 		s := h.next()
 		s.mu.Lock()
 		p.send("0")
-		f.waitStack("(*session).replace(")
+		f.waitStack("(*Socket).replace(")
 		s.finish(reasonConnectTimeout, nil) // as its deadline does
 		s.mu.Unlock()
 		h.next() // it waits for no callback
 		f.slots(s.ses, 2, 0)
 		h.open()
 		ackedID(t, "0", p.next())
+	})
+
+	// The CONNECT that waits for a slot gets one while the reader handles the next packet for
+	// its namespace. Both want the lock of the session, in either order. When a goroutine that
+	// has waited for more than 1 ms wakes up and finds the mutex taken again, the mutex is
+	// handed over in the order of arrival, so a reader that needed it twice would be passed
+	// between the two steps.
+	t.Run("starts meanwhile", func(t *testing.T) {
+		for _, packet := range []string{"0", "1"} {
+			for _, readerFirst := range []bool{true, false} {
+				t.Run(fmt.Sprintf("packet=%s readerFirst=%t", packet, readerFirst), func(t *testing.T) {
+					overTransports(t, func(t *testing.T, tr transport.Transport) {
+						f := start(t, Options{MaxConcurrentConnects: 1, ConnectTimeout: time.Hour})
+						slot, h, auths := newHold(t), newHold(t), make(chan string, 4)
+						f.use(f.namespace("/slot"), slot.middleware)
+						x := f.namespace("/x")
+						f.use(x, authOf(h, auths))
+						var accepted atomic.Int32
+						f.onConnect(x, func(context.Context, *Socket) error { accepted.Add(1); return nil })
+						left := f.onDisconnect(x)
+						p := f.dial(tr)
+						p.send("0/slot,")
+						ses := slot.next().ses
+						p.send("1/slot,") // the task has ended, and its return only frees the slot
+						p.send(`0/x,{"n":1}`)
+						f.slots(ses, 1, 1)
+
+						reader := func() {
+							p.send(packet + `/x,` + map[string]string{"0": `{"n":2}`}[packet])
+							f.waitStack("sync.(*Mutex).Lock(", "(*session).handle(")
+						}
+						vacate := func() {
+							slot.let(nil)
+							f.waitStack("sync.(*Mutex).Lock(", "(*session).vacate(")
+						}
+						order := []func(){reader, vacate}
+						if !readerFirst {
+							order = []func(){vacate, reader}
+						}
+						ses.mu.Lock()
+						order[0]()
+						order[1]()
+						// The pauses only make the order likely; any other has to pass too.
+						time.Sleep(2 * time.Millisecond)
+						ses.mu.Unlock()
+						ses.mu.Lock()
+						time.Sleep(2 * time.Millisecond)
+						ses.mu.Unlock()
+
+						p.send("0/none,")
+						require.Contains(t, p.next(), "Invalid namespace", "the packet closed the session or was answered")
+						h.open() // the reader has handled the packet
+						if packet == "1" {
+							f.settled(ses)
+							require.Zero(t, accepted.Load())
+							require.Empty(t, x.adapter.(*memoryAdapter).sids)
+						} else {
+							s := f.socketOf(ses, "/x", ackedID(t, "0/x,", p.next()))
+							f.settled(ses)
+							for len(auths) > 1 {
+								<-auths
+							}
+							require.Equal(t, `{"n":2}`, <-auths, "the newest auth connects")
+							require.EqualValues(t, 1, accepted.Load())
+							require.Len(t, x.adapter.(*memoryAdapter).sids, 1)
+							p.send("0/none,")
+							require.Contains(t, p.next(), "Invalid namespace", "a second answer")
+							require.NoError(t, f.srv.Close())
+							f.endedFor(s, "server shutting down")
+							require.Equal(t, "/x server shutting down", receive(t, left))
+							require.Empty(t, x.adapter.(*memoryAdapter).sids)
+						}
+						f.idle()
+						left.none(t)
+					})
+				})
+			}
+		}
 	})
 
 	// The callbacks of the first task return after the reader has ended it and before the
@@ -794,7 +880,7 @@ func TestConnectReplaced(t *testing.T) {
 		h.let(errors.New("denied"))
 		require.Equal(t, `4{"message":"denied"}`, p.next())
 		f.slots(first.ses, 0, 0)
-		second, err := first.ses.admit(&waitingConnect{nsp: n, after: first})
+		second, _, err := first.ses.admit(&waitingConnect{nsp: n, after: first})
 		require.NoError(t, err)
 		require.NotNil(t, second, "it waits for a slot that is free")
 		go second.connect()
@@ -818,7 +904,7 @@ func TestConnectReplaced(t *testing.T) {
 		go func() { defer close(done); _ = s.Disconnect() }()
 		receive(t, held)
 		p.send("0")
-		f.waitStack("(*session).replace(")
+		f.waitStack("(*Socket).replace(")
 		close(release)
 		receive(t, done)
 		got := p.next()

@@ -1189,7 +1189,7 @@ func TestServerEnd(t *testing.T) {
 				_, s := f.connectPoller()
 				require.NoError(t, s.SendPacket(bg, event(`["x"]`)))
 				end(s.ses)
-				b, err := s.ses.admit(&waitingConnect{nsp: n})
+				b, _, err := s.ses.admit(&waitingConnect{nsp: n})
 				require.NoError(t, err)
 				require.Nil(t, b, "a CONNECT task on a session that has ended")
 				require.Empty(t, s.ses.waiting)

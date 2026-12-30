@@ -298,9 +298,7 @@ func (ses *session) handle(p parser.Packet) error {
 		ses.greeted = true
 		return ses.connect(p)
 	}
-	ses.mu.Lock()
-	state, s := ses.state, ses.sockets[p.Namespace]
-	ses.mu.Unlock()
+	state, s, waited := ses.receiver(p)
 	switch {
 	case state != sessionOpen:
 		return nil
@@ -309,7 +307,7 @@ func (ses *session) handle(p parser.Packet) error {
 	case p.Type == parser.ConnectError: // only a server sends it; Node closes the session too
 		return errConnectError
 	case s == nil && p.Type == parser.Disconnect:
-		if !ses.withdraw(p.Namespace) {
+		if !waited {
 			return errNotConnected
 		}
 	case s == nil: // its CONNECT waits, or it has crossed the DISCONNECT of the server
@@ -326,6 +324,19 @@ func (ses *session) handle(p parser.Packet) error {
 		s.receive(p)
 	}
 	return nil
+}
+
+// receiver returns the state of the session and the socket of the namespace of p, or that the
+// CONNECT for this namespace waits. A DISCONNECT ends one that waits in the same step, so the
+// CONNECT is either ended here or a socket that the caller ends.
+func (ses *session) receiver(p parser.Packet) (state sessionState, s *Socket, waits bool) {
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	s, place := ses.lookup(p.Namespace)
+	if place >= 0 && p.Type == parser.Disconnect {
+		ses.dequeue(place)
+	}
+	return ses.state, s, place >= 0
 }
 
 // dropped logs a packet that has no receiver.

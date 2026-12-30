@@ -49,9 +49,13 @@ const (
 // returns.
 //
 // A session holds at most one CONNECT for each namespace: a socket in sockets, whose task
-// may still run, or an entry of waiting. tasks are the sockets whose callbacks have not
-// returned, and so the slots in use, also after the socket has ended. While a CONNECT waits
-// for any slot, every slot is in use.
+// may still run, or an entry of waiting (session.lookup). Only the reader adds a CONNECT, and
+// one that waits becomes a socket in one step under the lock (session.begin). What the reader
+// does with the CONNECT it finds is therefore one step with finding it, or concerns a socket,
+// which decides under its own lock whether it still can be ended (Socket.replace).
+//
+// tasks are the sockets whose callbacks have not returned, and so the slots in use, also
+// after the socket has ended. While a CONNECT waits for any slot, every slot is in use.
 func (ses *session) connect(p parser.Packet) error {
 	n, open := ses.srv.lookup(p.Namespace)
 	if !open {
@@ -64,11 +68,14 @@ func (ses *session) connect(p parser.Packet) error {
 		ses.refuse(p.Namespace, errInvalidNamespace)
 		return nil
 	}
-	replaced, err := ses.replace(n.name)
-	if err != nil {
-		return err
+	w := &waitingConnect{nsp: n, auth: p.Data}
+	s, current, err := ses.admit(w)
+	if current != nil {
+		if w.after, err = current.replace(); err != nil {
+			return err
+		}
+		s, _, err = ses.admit(w) // current has left, and only this goroutine adds another
 	}
-	s, err := ses.admit(&waitingConnect{nsp: n, auth: p.Data, after: replaced})
 	switch {
 	case errors.Is(err, errTooManyConnects):
 		ses.refuse(n.name, err)
@@ -83,16 +90,11 @@ func (ses *session) connect(p parser.Packet) error {
 	return nil
 }
 
-// replace ends the unanswered task of the namespace called name, for a CONNECT that arrived
-// after it, and returns its socket. It returns nil when there is none, also when the task
-// ended by itself meanwhile, and errConnected when the task has queued its CONNECT ack.
-func (ses *session) replace(name string) (*Socket, error) {
-	ses.mu.Lock()
-	state, s := ses.state, ses.sockets[name]
-	ses.mu.Unlock()
-	if state != sessionOpen || s == nil {
-		return nil, nil
-	}
+// replace ends the unanswered task of s for a CONNECT that arrived after it. It returns s
+// when that CONNECT has to wait for the callbacks of s, nil when s ended by itself meanwhile,
+// and errConnected when s has queued its CONNECT ack. Without an error, s has left the
+// session.
+func (s *Socket) replace() (*Socket, error) {
 	s.mu.Lock()
 	acked, pending := s.acked, !s.ended && !s.acked
 	if pending {
@@ -109,20 +111,31 @@ func (ses *session) replace(name string) (*Socket, error) {
 	return s, nil
 }
 
+// lookup returns what the session has for the namespace called name: its socket, or the
+// place of its CONNECT in waiting, else nil and -1. It is the only way to ask. mu is held,
+// and a caller that acts on a CONNECT that waits does so before it releases mu.
+func (ses *session) lookup(name string) (s *Socket, place int) {
+	return ses.sockets[name], slices.IndexFunc(ses.waiting, func(w *waitingConnect) bool { return w.nsp.name == name })
+}
+
 // admit starts w or puts it into the queue, in the place of a CONNECT that waits for the same
-// namespace. It returns the socket of the started task, whose connect the caller runs, and
-// no socket when w waits or the session has ended. The error is errTooManyConnects, or
+// namespace. When the namespace has a socket, it does nothing and returns that as current.
+// Otherwise it returns the socket of the started task, whose connect the caller runs, and no
+// socket when w waits or the session has ended. The error is errTooManyConnects, or
 // ErrWriteBufferFull when the answer cannot be reserved: the caller then ends the session.
-func (ses *session) admit(w *waitingConnect) (*Socket, error) {
+func (ses *session) admit(w *waitingConnect) (started, current *Socket, err error) {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	if ses.state != sessionOpen {
-		return nil, nil
+		return nil, nil, nil
+	}
+	current, place := ses.lookup(w.nsp.name)
+	if current != nil {
+		return nil, current, nil
 	}
 	if _, running := ses.tasks[w.after]; !running {
 		w.after = nil // its callbacks have returned meanwhile
 	}
-	place := ses.waitingFor(w.nsp.name)
 	if place >= 0 {
 		w.after = ses.dequeue(place).after
 	} else {
@@ -130,22 +143,28 @@ func (ses *session) admit(w *waitingConnect) (*Socket, error) {
 	}
 	waits := w.after != nil || len(ses.tasks) >= ses.srv.opts.MaxConcurrentConnects
 	if waits && len(ses.waiting) >= maxWaiting || len(w.auth) > ses.srv.opts.HandlerQueueBytes-ses.authBytes {
-		return nil, errTooManyConnects
+		return nil, nil, errTooManyConnects
 	}
 	if !waits {
-		return ses.begin(w)
+		started, err = ses.begin(w)
+		return started, nil, err
 	}
 	ses.authBytes += len(w.auth)
 	ses.waiting = slices.Insert(ses.waiting, place, w)
 	w.timer = time.AfterFunc(ses.srv.opts.ConnectTimeout, func() { ses.overdue(w) })
-	return nil, nil
+	return nil, nil, nil
 }
 
-// begin gives a slot to w, reserves the answer and creates the socket. mu is held. It
-// returns no socket when the session has ended.
+// begin gives a slot to w, which is not in the queue, reserves the answer and creates the
+// socket. It is the only place where a socket enters the session. mu is held. It returns no
+// socket when the session has ended.
 func (ses *session) begin(w *waitingConnect) (*Socket, error) {
 	if ses.state != sessionOpen {
 		return nil, nil
+	}
+	if s, place := ses.lookup(w.nsp.name); s != nil || place >= 0 {
+		// One of them would belong to no session and never end.
+		panic("socketio: two CONNECTs of one namespace in a session")
 	}
 	reserved := controlBytes + len(w.nsp.name)
 	if err := ses.out.reserve(reserved); err != nil {
@@ -188,12 +207,6 @@ func (ses *session) vacate(s *Socket) {
 	}
 }
 
-// waitingFor returns the place of the CONNECT that waits for the namespace called name, or
-// -1. mu is held.
-func (ses *session) waitingFor(name string) int {
-	return slices.IndexFunc(ses.waiting, func(w *waitingConnect) bool { return w.nsp.name == name })
-}
-
 // dequeue takes the CONNECT at place out of the queue. mu is held.
 func (ses *session) dequeue(place int) *waitingConnect {
 	w := ses.waiting[place]
@@ -201,19 +214,6 @@ func (ses *session) dequeue(place int) *waitingConnect {
 	ses.authBytes -= len(w.auth)
 	w.timer.Stop()
 	return w
-}
-
-// withdraw ends the CONNECT that waits for the namespace called name, and reports whether
-// there was one.
-func (ses *session) withdraw(name string) bool {
-	ses.mu.Lock()
-	defer ses.mu.Unlock()
-	place := ses.waitingFor(name)
-	if place < 0 {
-		return false
-	}
-	ses.dequeue(place)
-	return true
 }
 
 // overdue closes the session when w still waits.
@@ -373,7 +373,7 @@ func (s *Socket) open() bool {
 }
 
 // answer queues the CONNECT ack of s and the groups behind it in place of what s has
-// reserved. It queues nothing when the session has ended or drains, and returns the reason.
+// reserved. It queues nothing and returns the reason when the session has ended or drains.
 func (ses *session) answer(s *Socket, groups []group) (reason string, open bool) {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
