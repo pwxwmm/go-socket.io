@@ -70,14 +70,14 @@ func TestServerFlushLevels(t *testing.T) {
 	levels := func(rec *logtest.Recorder) (out []string) {
 		for _, m := range rec.Find(rejected) {
 			assert.Equal(t, "abc", m["sid"])
-			if m["reason"] == "flush" {
+			if m["reason"] != "unknown sid" {
 				assert.NotEmpty(t, m["err"])
 			}
 			out = append(out, m["reason"]+" "+m["level"])
 		}
 		return out
 	}
-	warn, debug, unknown := "flush "+slog.LevelWarn.String(), "flush "+slog.LevelDebug.String(), "unknown sid "+slog.LevelDebug.String()
+	warn, debug, unknown := "flush "+slog.LevelWarn.String(), "flush again "+slog.LevelDebug.String(), "unknown sid "+slog.LevelDebug.String()
 
 	t.Run("failure then repeat", func(t *testing.T) {
 		rec := logtest.NewRecorder()

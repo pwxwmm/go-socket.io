@@ -1,7 +1,6 @@
 package polling
 
 import (
-	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -41,6 +40,15 @@ type serverConn struct {
 	localAddr    Addr
 	remoteAddr   Addr
 	url          url.URL
+
+	onRejected func(r *http.Request, reason string, err error) // of the server; nil without one
+	sink       internal.PacketSink                             // gets the packets written; nil without an observer
+}
+
+// SetPacketSink implements internal.PacketSource.
+func (c *serverConn) SetPacketSink(sink internal.PacketSink) {
+	c.sink = sink
+	internal.SetPayloadSink(c.Payload, sink)
 }
 
 func newServerConn(t *Transport, r *http.Request) *serverConn {
@@ -205,7 +213,7 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// as on the Node server, which deletes a closed client.
 	if (r.Method == http.MethodGet || r.Method == http.MethodPost) && c.Payload.Closed() {
 		c.SetHeaders(w, r)
-		c.rejected(r, "unknown sid", slog.LevelDebug, nil)
+		c.rejected(r, internal.RejectUnknownSID, slog.LevelDebug, nil)
 		internal.WriteError(w, http.StatusBadRequest, internal.CodeUnknownSID)
 		return
 	}
@@ -226,7 +234,8 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.SetHeaders(w, r)
 
 		if err := checkContentType(r.Header.Get("Content-Type")); err != nil {
-			c.log.Debug("engineio: unsupported content type", "err", err)
+			c.log.DebugContext(r.Context(), "engineio: unsupported content type", "err", err)
+			c.refused(r, internal.RejectContentType, err)
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -234,6 +243,7 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// An announced length over the limit is refused before a byte is read; an
 		// unannounced or understated one is cut by the reader at the limit.
 		if r.ContentLength > int64(c.maxPayload) {
+			c.refused(r, internal.RejectTooLarge, payload.ErrTooLarge)
 			http.Error(w, payload.ErrTooLarge.Error(), http.StatusRequestEntityTooLarge)
 			return
 		}
@@ -241,23 +251,28 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// The session's read deadline also bounds the body read.
 		if d := c.Payload.ReadDeadline(); !d.IsZero() {
 			if err := http.NewResponseController(w).SetReadDeadline(d); err != nil && !errors.Is(err, http.ErrNotSupported) {
-				c.log.Debug("engineio: set body read deadline failed", "err", err)
+				c.log.DebugContext(r.Context(), "engineio: set body read deadline failed", "err", err)
 			}
 		}
 
 		if err := c.Payload.FeedIn(r.Body); err != nil {
-			c.log.Debug("engineio: post payload failed", "err", err)
+			c.log.DebugContext(r.Context(), "engineio: post payload failed", "err", err)
+			reason := internal.RejectPost
+			if errors.Is(err, payload.ErrTooLarge) {
+				reason = internal.RejectTooLarge
+			}
+			c.refused(r, reason, err)
 			http.Error(w, err.Error(), postStatus(err))
 			return
 		}
 
 		_, err := (&progressWriter{w: w, c: c}).Write([]byte("ok"))
 		if err != nil {
-			c.log.Debug("engineio: post answer failed", "err", err)
+			c.log.DebugContext(r.Context(), "engineio: post answer failed", "err", err)
 		}
 
 	default:
-		c.rejected(r, "bad method", slog.LevelWarn, nil)
+		c.rejected(r, internal.RejectBadMethod, slog.LevelWarn, nil)
 		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
 	}
 }
@@ -277,11 +292,11 @@ func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 
 	case pw.wrote:
-		c.log.Debug("engineio: poll response failed after it was started", "err", err)
+		c.log.DebugContext(r.Context(), "engineio: poll response failed after it was started", "err", err)
 
 	case errors.Is(err, payload.ErrOverlap):
 		_ = c.Payload.Fail("write", errPollOverlap)
-		c.rejected(r, "flush", slog.LevelWarn, err)
+		c.rejected(r, internal.RejectFlush, slog.LevelWarn, err)
 		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
 
 	case c.Payload.Closed() && !c.writeExpired():
@@ -289,12 +304,21 @@ func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request) {
 		if c.peerClosed.Load() {
 			last = packet.NOOP
 		}
+		if c.sink != nil {
+			c.sink.Wrote(frame.String, last, nil, false)
+			c.sink.Later()
+		}
 		if _, err := pw.Write([]byte{last.StringByte()}); err != nil {
-			c.log.Debug("engineio: last poll response failed", "err", err)
+			c.log.DebugContext(r.Context(), "engineio: last poll response failed", "err", err)
 		}
 
 	default:
-		c.rejected(r, "flush", c.flushLevel(), err)
+		level := c.flushLevel()
+		reason := internal.RejectFlush
+		if level == slog.LevelDebug {
+			reason = internal.RejectFlushAgain
+		}
+		c.rejected(r, reason, level, err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }
@@ -314,9 +338,22 @@ func (c *serverConn) flushLevel() slog.Level {
 	return slog.LevelDebug
 }
 
-// rejected logs r, answered with an error status.
+// refused reports r, a POST answered with an error status, to the server of the connection. The
+// record of its failure is the caller's.
+func (c *serverConn) refused(r *http.Request, reason string, err error) {
+	if c.onRejected != nil {
+		c.onRejected(r, reason, err)
+	}
+}
+
+// rejected reports r, answered with an error status, to the server of the connection, whose
+// hooks log it. Without a server it writes that record at level.
 func (c *serverConn) rejected(r *http.Request, reason string, level slog.Level, err error) {
-	if !c.log.Enabled(context.Background(), level) {
+	if c.onRejected != nil {
+		c.onRejected(r, reason, err)
+		return
+	}
+	if !c.log.Enabled(r.Context(), level) {
 		return
 	}
 	args := []any{"transport", "polling", "remote_addr", r.RemoteAddr, "reason", reason}
@@ -326,7 +363,7 @@ func (c *serverConn) rejected(r *http.Request, reason string, level slog.Level, 
 	if err != nil {
 		args = append(args, "err", err)
 	}
-	c.log.Log(context.Background(), level, "engineio: request rejected", args...)
+	c.log.Log(r.Context(), level, "engineio: request rejected", args...)
 }
 
 // postStatus maps an error of FeedIn to the status of the POST it answers.

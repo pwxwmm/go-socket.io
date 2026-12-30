@@ -1,10 +1,30 @@
 package internal
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
+	"time"
 )
 
-// SetHandshake gives session, a *session.Session, the request that opens it, before any
-// other goroutine sees the session. Package session sets it; engineio.Server calls it.
-var SetHandshake func(session io.Closer, r *http.Request)
+// Handshake is a request that opens a session, between its start and its terminal hook.
+type Handshake struct {
+	Ctx     context.Context // of HandshakeStart
+	Request *http.Request
+	Start   time.Time
+}
+
+// The results of a handshake that its session reports itself.
+const (
+	HandshakeOK     = "ok"
+	HandshakeClosed = "closed"
+)
+
+// ErrClosed is the error of a handshake whose session was closed before it was open.
+var ErrClosed = errors.New("session closed during the handshake")
+
+// Observe gives session, a *session.Session, the hooks of its server and the request that opens
+// it, before any other goroutine sees the session. Package session sets it; engineio.Server
+// calls it.
+var Observe func(session io.Closer, hooks *SessionHooks, h Handshake)
