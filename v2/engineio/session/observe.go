@@ -110,10 +110,7 @@ func (s *Session) reportOpen(conn transport.Conn) {
 		return
 	}
 	s.hooks.HandshakeEnd(s.opening, s.info(), internal.HandshakeOK, nil)
-	s.observed = s.lifetime
-	if ctx := s.hooks.SessionOpen(s.lifetime, s.info()); ctx != s.lifetime {
-		s.observed = context.WithoutCancel(ctx)
-	}
+	s.observed = context.WithoutCancel(s.hooks.SessionOpen(s.lifetime, s.info()))
 	s.open.Store(true)
 }
 

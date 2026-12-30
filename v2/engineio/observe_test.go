@@ -69,7 +69,13 @@ func (l *hookLog) start(ctx context.Context, key opKey, c hookCall) context.Cont
 	op := new(int)
 	c.op = op
 	l.add(c)
-	return context.WithValue(ctx, key, op)
+	return mapContext{context.WithValue(ctx, key, op), nil}
+}
+
+// mapContext is the context of an application whose type cannot be compared.
+type mapContext struct {
+	context.Context
+	_ map[string]any
 }
 
 func (l *hookLog) hooks() *engineio.Hooks {
