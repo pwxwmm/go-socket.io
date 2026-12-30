@@ -2,14 +2,12 @@ package socketio
 
 import "errors"
 
-// ErrNotImplemented is returned by every operation of the v2 API skeleton that
-// needs the runtime. The runtime lands in roadmap stages 2.1 to 2.4; until then no
-// operation that returns this error has any effect.
+// ErrNotImplemented is returned by every operation whose runtime has not landed yet
+// (roadmap stages 2.3 and 2.4). An operation that returns it has no effect.
 var ErrNotImplemented = errors.New("socketio: not implemented in the v2 API skeleton")
 
-// Sentinel errors of the runtime contract (roadmap 2.3). The skeleton never
-// returns them; they are declared so that consumers can match them with
-// errors.Is from the first runtime release.
+// Sentinel errors of the runtime contract (roadmap 2.3), for errors.Is. Those about
+// acknowledgements are not returned yet: RequestAck returns ErrNotImplemented.
 var (
 	// ErrNamespaceClosed is returned by Server.Namespace once shutdown has begun, and
 	// by a creation whose factory returned after shutdown began.
@@ -19,16 +17,19 @@ var (
 	// context, expired.
 	ErrAckTimeout = errors.New("socketio: ack timeout")
 
-	// ErrWriteBufferFull reports an outbound queue overflow.
+	// ErrWriteBufferFull reports that a packet exceeded Options.OutboundQueueGroups or
+	// Options.OutboundQueueBytes. The session of the socket is then closed.
 	ErrWriteBufferFull = errors.New("socketio: write buffer full")
 
-	// ErrSocketClosed ends every pending ack when the socket disconnects.
+	// ErrSocketClosed is returned by an operation on a socket that has ended, and ends
+	// every pending ack when the socket disconnects.
 	ErrSocketClosed = errors.New("socketio: socket closed")
 
 	// ErrTooManyPendingAcks rejects an emit-with-ack past Options.MaxPendingAcks.
 	ErrTooManyPendingAcks = errors.New("socketio: too many pending acks")
 
-	// ErrMessageTooLarge rejects a message past Options.MaxEventBytes.
+	// ErrMessageTooLarge rejects a message past Options.MaxEventBytes, or one with an
+	// envelope or attachment that Options.Engine.MaxPayload does not admit.
 	ErrMessageTooLarge = errors.New("socketio: message too large")
 
 	// ErrTooManyAttachments rejects a message past Options.MaxAttachments.

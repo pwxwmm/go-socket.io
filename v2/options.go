@@ -23,6 +23,27 @@ import (
 // OutboundQueueGroups bounds what a session has queued and not yet written. Over polling
 // everything emitted within one poll round trip has to fit, or the session is closed; the
 // memory bound is OutboundQueueBytes.
+//
+// Engine.MaxPayload limits a message besides MaxEventBytes, and a larger MaxEventBytes alone
+// admits no larger envelope or attachment: a raised maxHttpBufferSize of a Node server
+// becomes both of them. When it is zero, the MaxPayload of the websocket.Transport in
+// Engine.Transports applies, 1 MiB by default.
+//
+// To send, the envelope with its type byte and each attachment have to fit in it, over
+// polling too. A message that does not fit returns ErrMessageTooLarge and the session stays
+// open. Only a transport of another type that carries less closes the session of a message
+// it refuses, with "transport error".
+//
+// On arrival the transport applies Engine.MaxPayload before MaxEventBytes is checked:
+// over websocket to a message with its type byte, over polling to the body of a request, in
+// which attachments are base64. docs/V2_PROTOCOL.md has the reasons with which the session
+// then ends.
+//
+// The server calls the handler of Logger while it holds none of its locks, but also on the
+// goroutine that reads the connection of a client. A handler that blocks delays the
+// heartbeat of that client, whose session can end with "ping timeout".
+// A handler can call the server and its sockets, but a Shutdown called from it can wait for
+// the session whose record it handles, until its ctx ends.
 type Options struct {
 	Logger                *slog.Logger
 	Engine                engineio.Options

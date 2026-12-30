@@ -4,10 +4,12 @@ The declarations of roadmap stage 2.0: the method-signature inventory and the
 package graph that parallel work (2.1 to 2.4) builds against. The G2 gate (ROADMAP wave
 2A) froze them; [Frozen contract](#frozen-contract) records what is frozen and what is
 explicitly not. Operations that need the runtime return `socketio.ErrNotImplemented`
-until their stage lands (`Server.ServeHTTP` answers 501). `RedactHandshake` (2.2) and
-the creation and the end of namespaces (2.3S, stage S0N: `NewServer`, `Server.Namespace`,
-`Server.Shutdown`, `Server.Close` and a `Namespace.LocalSockets` that knows no socket) are
-implemented. Behaviour is specified in
+until their stage lands. Implemented are `RedactHandshake` (2.2), the creation and the end
+of namespaces (2.3S, stage S0N: `NewServer`, `Server.Namespace`, `Server.Shutdown`,
+`Server.Close` and a `Namespace.LocalSockets` that knows no socket) and the sessions (2.3S,
+stage S1a: `Server.ServeHTTP`, `Socket.Context`, `Socket.Connected`, `Socket.SendPacket` and
+`Socket.Disconnect`); no declaration hands a `*Socket` to the application before stage SC.
+Behaviour is specified in
 [ROADMAP.md](ROADMAP.md) (sections 2.0 to 2.4) and, once it exists, in the godoc of each
 declaration. This file lists signatures and does not restate behaviour. A signature
 change updates this file, the fixtures and the owning roadmap section in one PR.
@@ -54,7 +56,7 @@ from the declaration, and `make graph` checks the package graph.
 | `server.go` | `Server.Namespace` | `(*Server) Namespace(ctx, name string) (*Namespace, error)`; the creating call (ROADMAP 2.2 *Readiness*) |
 | `server.go` | `Server.Shutdown` | `(*Server) Shutdown(ctx) error` |
 | `server.go` | `Server.Close` | `(*Server) Close() error` |
-| `server.go` | `Server.ServeHTTP` | `(*Server) ServeHTTP(http.ResponseWriter, *http.Request)`; implements `http.Handler`; the skeleton answers 501 |
+| `server.go` | `Server.ServeHTTP` | `(*Server) ServeHTTP(http.ResponseWriter, *http.Request)`; implements `http.Handler`; the Engine.IO endpoint |
 | `server.go` | `Server` | server type |
 | `namespace.go` | `Namespace.Name` | `(*Namespace) Name() string` |
 | `namespace.go` | `Namespace.Use` | `(*Namespace) Use(Middleware) error` |
@@ -72,6 +74,9 @@ from the declaration, and `make graph` checks the package graph.
 | `namespace.go` | `BroadcastOperator.Local` | `(BroadcastOperator) Local() BroadcastOperator` |
 | `socket.go` | `Socket` | implements `Endpoint` |
 | `socket.go` | `Socket.ID` | `(*Socket) ID() SocketID` |
+| `socket.go` | `Socket.Context` | `(*Socket) Context() context.Context`; the lifecycle context |
+| `socket.go` | `Socket.Connected` | `(*Socket) Connected() bool` |
+| `socket.go` | `Socket.Disconnect` | `(*Socket) Disconnect() error` |
 | `socket.go` | `Socket.SendPacket` | `(*Socket) SendPacket(ctx, parser.Packet) error` |
 | `socket.go` | `Socket.RequestAck` | `(*Socket) RequestAck(ctx, parser.Packet) (parser.Arguments, error)` |
 | `socket.go` | `Socket.Join` | `(*Socket) Join(...Room) error` |
@@ -240,7 +245,7 @@ defined by the stage named; all are additions to the frozen declarations.
 | Binding a codec to an event descriptor; constructors without handler reflection | 2.3S |
 | Lifecycle context of `Namespace` | 2.3S |
 | `AckError`, the typed form of the acknowledgement error envelope ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *Typed ack errors*), and `ConnectError`, a rejection with `data` (*Identity and connect order*) | 2.3S (S2) |
-| The v1 continuity declarations of the root ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *v1 continuity*): `Namespace.OnConnect`, `Namespace.OnDisconnect`, `Namespace.OnError`, `Namespace.RoomLen`, `Namespace.Sockets`; `Socket.Context`, `Socket.Connected`, `Socket.Disconnect`, `Socket.Close`, `Socket.Handshake`, `Socket.RemoteHeader`, `Socket.RemoteAddr`, `Socket.LocalAddr`, `Socket.URL`, `Socket.To`, `Socket.Rooms`, `Socket.LeaveAll`; the type `Handshake`; `SetData` and `Data`; `Server.Count`; `Event.PlainAck` and `AckEvent.PlainAck` | 2.3S |
+| The v1 continuity declarations of the root ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *v1 continuity*): `Namespace.OnConnect`, `Namespace.OnDisconnect`, `Namespace.OnError`, `Namespace.RoomLen`, `Namespace.Sockets`; `Socket.Close`, `Socket.Handshake`, `Socket.RemoteHeader`, `Socket.RemoteAddr`, `Socket.LocalAddr`, `Socket.URL`, `Socket.To`, `Socket.Rooms`, `Socket.LeaveAll`; the type `Handshake`; `SetData` and `Data`; `Server.Count`; `Event.PlainAck` and `AckEvent.PlainAck` | 2.3S |
 | Delivery of a received `ServerSideEmit` to application handlers, and acknowledgements of server-side emits | 4b, additively, with 2.3S for the namespace side |
 | Further broadcast flags: volatile, compress, timeout | a later stage, additive |
 | Upgrade results, request-rejection reasons, disconnect reasons (values in ROADMAP 2.3, *Disconnect reasons*) and adapter results as constants | 2.4 (`docs/OBSERVABILITY.md`) |

@@ -10,6 +10,26 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- The server accepts clients (roadmap 2.3, stage S1a). `Server.ServeHTTP` is the Engine.IO
+  endpoint. A CONNECT to a namespace that `Server.Namespace` has created is answered with a
+  new socket ID, one to any other name with a CONNECT_ERROR `Invalid namespace` and a WARN
+  record. The application does not get the sockets yet, and events and acknowledgements that
+  arrive are dropped with a DEBUG record.
+- `Socket.Context`, with the values of the context of the handshake request and cancelled
+  when the socket ends; `Socket.Connected`; `Socket.Disconnect`, which sends a DISCONNECT
+  behind the packets already sent, also past a full queue, and leaves the session open;
+  `Socket.SendPacket` for events without an acknowledgement.
+- `Options.OutboundQueueGroups` and `OutboundQueueBytes` bound what a session has queued
+  and not written; a packet over them returns `ErrWriteBufferFull` and closes the session.
+  A polling response holds whole messages up to 1 MiB less 1 KiB. A message with an envelope
+  or attachment over `Engine.MaxPayload` returns `ErrMessageTooLarge` over every transport
+  and leaves the session open. An inbound packet over
+  `MaxEventBytes` or `MaxAttachments`, an attachment that is late by `AttachmentTimeout`, a
+  malformed packet and one that the state of its namespace does not admit close the session
+  with `parse error`. `Engine.MaxPayload` applies first: a message over it ends the session
+  with the reason of the transport (`docs/V2_PROTOCOL.md`).
+- `Server.Shutdown` sends what is queued until its deadline, closes the sessions without a
+  DISCONNECT and answers new handshakes with 503; `Server.Close` discards the queues.
 - `NewServer`, `Server.Namespace`, `Server.Shutdown` and `Server.Close` have a body for
   namespaces and their adapters (roadmap 2.3, stage S0N). `Server.Namespace` creates a
   namespace once with the `Options.Adapter` factory, waits for a creation in progress until
@@ -18,9 +38,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   error is closed exactly once, also when the factory returns after `Shutdown` or `Close`
   began; one returned together with an error stays with the factory. A nil
   `Options.Adapter` selects the in-memory adapter. `Namespace.LocalSockets` is not nil for a
-  namespace of a server; without sockets, `Deliver` returns `ErrSocketClosed` and `Snapshot`
-  false. The server accepts no client yet: `ServeHTTP` answers 501, and the operations that
-  register a handler, send, broadcast or change rooms return `ErrNotImplemented`.
+  namespace of a server; it does not reach the sockets yet, so `Deliver` returns
+  `ErrSocketClosed` and `Snapshot` false. The operations that register a handler, emit,
+  broadcast or change rooms return `ErrNotImplemented`.
 - The godoc of `Adapter` and `LocalSockets` states the lock rule for adapters: `AddAll`,
   `Del`, `DelAll` and `SocketRooms` neither block nor call `LocalSockets`, and an adapter
   holds no lock that they need while it calls `LocalSockets`. Methods called after `Close`
@@ -98,7 +118,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   inventory is `docs/API.md`.
 - G2 review of the skeleton (roadmap 2.0): `docs/API.md` records the frozen contract and what
   is explicitly not frozen; `ChainHooks` and `LoggingHooks` in `socketio` and `engineio`
-  (the skeleton returns nil), `Server.ServeHTTP` (answers 501); `make freeze` and
+  (the skeleton returns nil), `Server.ServeHTTP`; `make freeze` and
   `make g2` run the gate checks. The `engineio` payload redactor type and
   `Options.PayloadRedactor` are not part of the skeleton: stage 2.4E defines the boundary.
   `LocalSockets` and `Namespace.LocalSockets` declare how an adapter delivers to local sockets.

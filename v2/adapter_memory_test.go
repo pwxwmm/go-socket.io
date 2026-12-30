@@ -611,6 +611,9 @@ func TestCreationAfterShutdownBegan(t *testing.T) {
 	if !errors.Is(c.err, ErrNamespaceClosed) || !strings.Contains(c.err.Error(), `"/a"`) {
 		t.Fatalf("error %v, want ErrNamespaceClosed naming the namespace", c.err)
 	}
+	if strings.Contains(c.err.Error(), "factory") {
+		t.Fatalf("error %v reports a failure of a factory that was not called", c.err)
+	}
 	if err := srv.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
