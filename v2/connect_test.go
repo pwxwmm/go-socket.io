@@ -60,6 +60,29 @@ func (h *hold) next() *Socket {
 	return receive(h.t, h.entered)
 }
 
+// stallWriter makes the writer of the gated server wait in the write of a message that w
+// sends, and returns the function that lets it go on. Until then the writer does not end a
+// session that drains, so what the test does to the draining session comes first.
+func (f *fixture) stallWriter(g *gate, w *Socket) (reopen func()) {
+	f.t.Helper()
+	f.queued(w.ses, 0)
+	reopen = g.shut()
+	f.t.Cleanup(reopen)
+	require.NoError(f.t, w.SendPacket(bg, event(`["last"]`)))
+	f.writing(w.ses, 0)
+	return reopen
+}
+
+// beginDrain puts ses into the state in which session.drain leaves it before it ends the
+// sockets: the reason is recorded, the session drains and the queue is sealed.
+func beginDrain(ses *session, reason string) {
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	ses.settle(reason)
+	ses.state = sessionDraining
+	ses.out.seal()
+}
+
 // let lets one waiting callback return err.
 func (h *hold) let(err error) {
 	h.t.Helper()
@@ -1500,34 +1523,42 @@ func TestConnectNoAnswer(t *testing.T) {
 		f.settled(s.ses)
 	})
 
-	// The session ends between the return of OnConnect and the answer, before the socket is
-	// ended with it. The reason is that of the session, also after a Disconnect.
+	// The session begins to drain between the return of OnConnect and the answer, and has not
+	// reached the socket: the task finds that it may not answer and ends the socket itself.
+	// The reason is that of the session, also after a Disconnect. The writer is held in a
+	// write, or it would end the session, and the socket with it, before the task looks.
 	t.Run("before the answer", func(t *testing.T) {
 		for _, disconnect := range []bool{false, true} {
-			f := start(t, Options{})
+			f, g := startGated(t, Options{ConnectTimeout: time.Hour})
 			n := f.namespace("/")
 			h := newHold(t)
 			f.onConnect(n, h.run)
 			left := f.onDisconnect(n)
+			f.namespace("/w")
 			p := f.dial(nil)
+			w := f.connect(p, "/w")
 			p.send("0")
 			s := h.next()
 			if disconnect {
 				require.NoError(t, s.Disconnect())
 			}
-			s.ses.mu.Lock()
-			s.ses.settle(reasonShutdown)
-			s.ses.state = sessionDraining
-			s.ses.out.seal()
-			s.ses.mu.Unlock()
+			reopen := f.stallWriter(g, w)
+			beginDrain(s.ses, reasonShutdown)
+			require.True(t, s.Connected(), "the test ended the socket")
 			h.let(nil)
+			f.slots(s.ses, 0, 0) // the task has returned
+			s.mu.Lock()
+			acked, ended, reason := s.acked, s.ended, s.reason
+			s.mu.Unlock()
+			require.False(t, acked, "an ack on a session that drains")
+			require.True(t, ended, "the task left the socket to the session")
+			require.Equal(t, "server shutting down", reason)
 			require.Equal(t, "/ server shutting down", receive(t, left))
 			f.idle()
 			left.none(t)
+			reopen()
+			require.Equal(t, `2/w,["last"]`, p.next())
 			require.Equal(t, "closed", p.next(), "the client got an answer")
-			s.mu.Lock()
-			require.False(t, s.acked, "no ack was queued")
-			s.mu.Unlock()
 		}
 	})
 
@@ -1558,33 +1589,42 @@ func TestConnectNoAnswer(t *testing.T) {
 	})
 
 	// Whatever ends the socket after its session has begun to end and before it reaches the
-	// socket: the reason is that of the session, whose cause was first.
+	// socket: the reason is that of the session, whose cause was first. The writer is held in
+	// a write, or it would end the session and the socket before the end that the case names.
 	t.Run("reason of the session", func(t *testing.T) {
 		expired, cancel := context.WithDeadline(bg, time.Now().Add(-time.Second))
 		defer cancel()
-		for name, end := range map[string]func(s *Socket){
-			"deadline":    func(s *Socket) { s.expire(expired) },
-			"replacement": func(s *Socket) { _, err := s.replace(); require.NoError(t, err) },
-			"DISCONNECT":  func(s *Socket) { require.True(t, s.end(reasonClientDisconnect)) },
+		for name, end := range map[string]func(s *Socket) bool{ // whether the call ended the socket
+			"deadline": func(s *Socket) bool { s.expire(expired); return true },
+			"replacement": func(s *Socket) bool {
+				first, err := s.replace()
+				require.NoError(t, err)
+				return first == s
+			},
+			"DISCONNECT": func(s *Socket) bool { return s.end(reasonClientDisconnect) },
 		} {
 			t.Run(name, func(t *testing.T) {
-				f := start(t, Options{ConnectTimeout: time.Hour})
+				f, g := startGated(t, Options{ConnectTimeout: time.Hour})
 				n := f.namespace("/")
 				h := newHold(t)
 				f.onConnect(n, h.run)
 				left := f.onDisconnect(n)
+				f.namespace("/w")
 				p := f.dial(nil)
+				w := f.connect(p, "/w")
 				p.send("0")
 				s := h.next()
-				s.ses.mu.Lock() // as session.drain does
-				s.ses.settle(reasonShutdown)
-				s.ses.state = sessionDraining
-				s.ses.out.seal()
-				s.ses.mu.Unlock()
-				end(s)
+				reopen := f.stallWriter(g, w)
+				beginDrain(s.ses, reasonShutdown)
+				require.True(t, s.Connected(), "the test ended the socket")
+				require.True(t, end(s), "the socket had ended before")
 				f.endedFor(s, "server shutting down")
 				h.let(nil)
 				require.Equal(t, "/ server shutting down", receive(t, left))
+				f.idle()
+				left.none(t)
+				reopen()
+				require.Equal(t, `2/w,["last"]`, p.next())
 				require.Equal(t, "closed", p.next())
 			})
 		}
