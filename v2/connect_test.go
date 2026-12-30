@@ -435,7 +435,7 @@ func TestConnect(t *testing.T) {
 
 	// A socket has the callbacks that were registered when its task started.
 	t.Run("registration on a live namespace", func(t *testing.T) {
-		f := start(t, Options{})
+		f := start(t, Options{ConnectTimeout: time.Hour})
 		n := f.namespace("/")
 		h := newHold(t)
 		f.use(n, h.middleware)
@@ -652,7 +652,7 @@ func TestConnectTask(t *testing.T) {
 	// The release and the CONNECT_ERROR are one step: while the CONNECT_ERROR waits for the
 	// lock of the queue, no other goroutine sees the session.
 	t.Run("one step", func(t *testing.T) {
-		f := start(t, Options{})
+		f := start(t, Options{ConnectTimeout: time.Hour})
 		n := f.namespace("/")
 		h := newHold(t)
 		f.use(n, h.middleware)
@@ -843,7 +843,7 @@ func TestConnectQueue(t *testing.T) {
 	// refused, ends or its task ends; the callbacks of an ended task do not matter.
 	t.Run("auth", func(t *testing.T) {
 		auth := func(n int) string { return `{"a":"` + strings.Repeat("x", n-len(`{"a":""}`)) + `"}` }
-		f := start(t, Options{MaxConcurrentConnects: 1, HandlerQueueBytes: 100})
+		f := start(t, Options{MaxConcurrentConnects: 1, HandlerQueueBytes: 100, ConnectTimeout: time.Hour})
 		h := newHold(t)
 		for _, name := range []string{"/a", "/b", "/c", "/d"} {
 			f.use(f.namespace(name), h.middleware)
@@ -880,7 +880,7 @@ func TestConnectQueue(t *testing.T) {
 
 	// A namespace without callbacks needs a slot as well, for which its answer waits.
 	t.Run("no callbacks", func(t *testing.T) {
-		f := start(t, Options{MaxConcurrentConnects: 1})
+		f := start(t, Options{MaxConcurrentConnects: 1, ConnectTimeout: time.Hour})
 		h := newHold(t)
 		f.use(f.namespace("/"), h.middleware)
 		f.namespace("/b")
@@ -1123,7 +1123,7 @@ func TestConnectReplaced(t *testing.T) {
 	// The first task has ended by itself: at its deadline, or acked and disconnected by the
 	// server.
 	t.Run("ended meanwhile", func(t *testing.T) {
-		f := start(t, Options{})
+		f := start(t, Options{ConnectTimeout: time.Hour})
 		n := f.namespace("/")
 		h := newHold(t)
 		f.use(n, h.middleware)
@@ -1222,7 +1222,7 @@ func TestConnectReplaced(t *testing.T) {
 	// The callbacks of the first task return after the reader has ended it and before the
 	// second CONNECT is admitted: nothing would start a CONNECT that waited for them.
 	t.Run("callbacks returned meanwhile", func(t *testing.T) {
-		f := start(t, Options{})
+		f := start(t, Options{ConnectTimeout: time.Hour})
 		n := f.namespace("/")
 		h := newHold(t)
 		f.use(n, h.middleware)
@@ -1273,7 +1273,7 @@ func TestConnectReplaced(t *testing.T) {
 	// and the CONNECT for a connected namespace closes the session, or it was replaced.
 	t.Run("crossing the ack", func(t *testing.T) {
 		overTransports(t, func(t *testing.T, tr transport.Transport) {
-			f := start(t, Options{})
+			f := start(t, Options{ConnectTimeout: time.Hour})
 			n := f.namespace("/")
 			h := newHold(t)
 			var accepted atomic.Int32
@@ -1349,7 +1349,7 @@ func TestConnectBudget(t *testing.T) {
 	// Packets that wait behind the CONNECT ack count in OutboundQueueGroups when they are
 	// sent, with the group of the answer.
 	t.Run("held groups", func(t *testing.T) {
-		f := start(t, Options{OutboundQueueGroups: 4})
+		f := start(t, Options{OutboundQueueGroups: 4, ConnectTimeout: time.Hour})
 		n := f.namespace("/")
 		h := newHold(t)
 		f.onConnect(n, h.run)
@@ -1571,7 +1571,7 @@ func TestConnectNoAnswer(t *testing.T) {
 	// Shutdown drains a session with a queue: the running and the waiting CONNECT get no
 	// answer, and what is queued arrives.
 	t.Run("drain", func(t *testing.T) {
-		f := start(t, Options{MaxConcurrentConnects: 1})
+		f := start(t, Options{MaxConcurrentConnects: 1, ConnectTimeout: time.Hour})
 		f.namespace("/")
 		b, c := f.namespace("/b"), f.namespace("/c")
 		var calls atomic.Int32
@@ -1748,7 +1748,7 @@ func TestConnectNoAnswer(t *testing.T) {
 	})
 
 	t.Run("Shutdown at its deadline", func(t *testing.T) {
-		f := start(t, Options{})
+		f := start(t, Options{ConnectTimeout: time.Hour})
 		h := newHold(t)
 		f.use(f.namespace("/"), h.middleware)
 		p := f.dial(nil)
@@ -2091,7 +2091,7 @@ func TestDisconnectInConnect(t *testing.T) {
 
 	// A session that closes for a replaced task gives the new CONNECT no answer.
 	t.Run("closes and is replaced", func(t *testing.T) {
-		f := start(t, Options{})
+		f := start(t, Options{ConnectTimeout: time.Hour})
 		h := newHold(t)
 		f.use(f.namespace("/"), h.middleware)
 		p := f.dial(nil)
@@ -2113,7 +2113,7 @@ func TestHeldPackets(t *testing.T) {
 		return s.SendPacket(bg, event(text, attachments...))
 	}
 	overTransports(t, func(t *testing.T, tr transport.Transport) {
-		f := start(t, Options{})
+		f := start(t, Options{ConnectTimeout: time.Hour})
 		n := f.namespace("/")
 		reject := make(chan error, 1)
 		sockets := make(chan *Socket, 2)
@@ -2227,7 +2227,7 @@ func TestOnDisconnect(t *testing.T) {
 
 	// Without OnConnect it belongs to the CONNECT ack.
 	t.Run("without OnConnect", func(t *testing.T) {
-		f := start(t, Options{})
+		f := start(t, Options{ConnectTimeout: time.Hour})
 		n := f.namespace("/")
 		h := newHold(t)
 		f.use(n, h.middleware)
