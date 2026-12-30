@@ -1849,81 +1849,86 @@ func TestDisconnectInConnect(t *testing.T) {
 	}
 	for _, tt := range tests {
 		for _, how := range []leaving{leaveNamespace, leaveSession} {
+			// run reports false when the deadline was before the end was recorded.
+			run := func(t *testing.T, tr transport.Transport, timeout time.Duration) bool {
+				f := start(t, Options{ConnectTimeout: timeout})
+				n, b := f.namespace("/"), f.namespace("/b")
+				h := newHold(t)
+				var later atomic.Int32
+				if tt.in == "middleware" {
+					f.use(n, h.middleware, func(context.Context, *Socket, json.RawMessage) error { later.Add(1); return nil })
+					f.onConnect(n, func(context.Context, *Socket) error { later.Add(1); return nil })
+				} else {
+					f.onConnect(n, h.run)
+				}
+				left, bLeft := f.onDisconnect(n), f.onDisconnect(b)
+				p := f.dial(tr)
+				f.connect(p, "/b")
+				p.send("0")
+				s := h.next()
+				if tt.timeout == 0 {
+					require.NoError(t, s.SendPacket(bg, event(`["one"]`)))
+					require.NoError(t, s.Disconnect())
+					require.True(t, s.Connected(), "it goes on until the callback returns")
+					require.NoError(t, s.Disconnect(), "a second Disconnect")
+					require.NoError(t, s.SendPacket(bg, event(`["two"]`)))
+				} else {
+					require.NoError(t, s.Disconnect())
+				}
+				s.mu.Lock()
+				ended := s.ended
+				if !ended && how == leaveSession { // as Socket.Close will do
+					s.leaving = leaveSession
+				}
+				s.mu.Unlock()
+				if ended {
+					h.open()
+					return false
+				}
+				if tt.after != nil {
+					tt.after(p)
+					receive(t, s.Context().Done())
+				}
+				if tt.timeout == 0 {
+					h.let(tt.result)
+				}
+				for _, want := range tt.wire {
+					if want == "ack" {
+						require.Equal(t, s.ID(), ackedID(t, "0", p.next()))
+					} else {
+						require.Equal(t, want, p.next())
+					}
+				}
+				if tt.timeout != 0 {
+					h.let(nil) // after the answer
+				}
+				if tt.reason != "" {
+					require.Equal(t, "/ "+tt.reason, receive(t, left))
+				}
+				if how == leaveSession {
+					require.Equal(t, "closed", p.next())
+					require.Equal(t, "/b server namespace disconnect", receive(t, bLeft))
+					require.Equal(t, "forced close", s.ses.conn.CloseReason())
+				} else {
+					p.send("0/none,")
+					require.Contains(t, p.next(), "Invalid namespace", "the session goes on")
+				}
+				f.idle()
+				left.none(t)
+				require.Zero(t, later.Load(), "a callback after the recorded end")
+				require.False(t, s.Connected())
+				require.NoError(t, s.Disconnect(), "on a socket that has ended")
+				f.settled(s.ses)
+				return true
+			}
 			t.Run(fmt.Sprintf("%s closes=%t", tt.name, how == leaveSession), func(t *testing.T) {
 				overTransports(t, func(t *testing.T, tr transport.Transport) {
-					timeout := tt.timeout
-					if timeout == 0 {
-						timeout = time.Hour
-					}
-					f := start(t, Options{ConnectTimeout: timeout})
-					n, b := f.namespace("/"), f.namespace("/b")
-					h := newHold(t)
-					var later atomic.Int32
-					if tt.in == "middleware" {
-						f.use(n, h.middleware, func(context.Context, *Socket, json.RawMessage) error { later.Add(1); return nil })
-						f.onConnect(n, func(context.Context, *Socket) error { later.Add(1); return nil })
-					} else {
-						f.onConnect(n, h.run)
-					}
-					left, bLeft := f.onDisconnect(n), f.onDisconnect(b)
-					p := f.dial(tr)
-					f.connect(p, "/b")
-					p.send("0")
-					s := h.next()
 					if tt.timeout == 0 {
-						require.NoError(t, s.SendPacket(bg, event(`["one"]`)))
-						require.NoError(t, s.Disconnect())
-						require.True(t, s.Connected(), "it goes on until the callback returns")
-						require.NoError(t, s.Disconnect(), "a second Disconnect")
-						require.NoError(t, s.SendPacket(bg, event(`["two"]`)))
-					} else {
-						require.NoError(t, s.Disconnect())
+						require.True(t, run(t, tr, time.Hour))
+						return
 					}
-					if how == leaveSession { // as Socket.Close will do
-						s.mu.Lock()
-						ended := s.ended
-						if !ended {
-							s.leaving = leaveSession
-						}
-						s.mu.Unlock()
-						if ended { // a slow machine: the deadline was first
-							return
-						}
+					for timeout := tt.timeout; !run(t, tr, timeout); timeout *= 2 { // on a slow machine
 					}
-					if tt.after != nil {
-						tt.after(p)
-						receive(t, s.Context().Done())
-					}
-					if tt.timeout == 0 {
-						h.let(tt.result)
-					}
-					for _, want := range tt.wire {
-						if want == "ack" {
-							require.Equal(t, s.ID(), ackedID(t, "0", p.next()))
-						} else {
-							require.Equal(t, want, p.next())
-						}
-					}
-					if tt.timeout != 0 {
-						h.let(nil) // after the answer
-					}
-					if tt.reason != "" {
-						require.Equal(t, "/ "+tt.reason, receive(t, left))
-					}
-					if how == leaveSession {
-						require.Equal(t, "closed", p.next())
-						require.Equal(t, "/b server namespace disconnect", receive(t, bLeft))
-						require.Equal(t, "forced close", s.ses.conn.CloseReason())
-					} else {
-						p.send("0/none,")
-						require.Contains(t, p.next(), "Invalid namespace", "the session goes on")
-					}
-					f.idle()
-					left.none(t)
-					require.Zero(t, later.Load(), "a callback after the recorded end")
-					require.False(t, s.Connected())
-					require.NoError(t, s.Disconnect(), "on a socket that has ended")
-					f.settled(s.ses)
 				})
 			})
 		}
