@@ -563,7 +563,8 @@ func TestOutboundLimits(t *testing.T) {
 	})
 
 	// A message that MaxEventBytes admits and the engine does not carry is refused, over
-	// polling too, and the session goes on.
+	// polling too, and the session goes on. The limit is the one that the engine applies, so a
+	// message of exactly the limit arrives.
 	t.Run("over Engine.MaxPayload", func(t *testing.T) {
 		text := func(n int) parser.Packet { // an envelope of n bytes
 			return event(`["` + strings.Repeat("x", n-len(`2[""]`)) + `"]`)
@@ -571,25 +572,32 @@ func TestOutboundLimits(t *testing.T) {
 		binary := func(n int) parser.Packet {
 			return event(`["b",{"_placeholder":true,"num":0}]`, make([]byte, n))
 		}
-		own := []transport.Transport{&polling.Transport{}, &websocket.Transport{MaxPayload: 5 << 18}}
+		ws := func(limit int) *websocket.Transport { return &websocket.Transport{MaxPayload: limit} }
+		list := func(ts ...transport.Transport) engineio.Options {
+			return engineio.Options{Transports: append([]transport.Transport{&polling.Transport{}}, ts...)}
+		}
+		both := list(ws(2048))
+		both.MaxPayload = 1024
 		tests := []struct {
-			name   string
-			opts   Options
-			limit  int
-			client int // MaxPayload of the client, which reads more than the limit
+			name     string
+			fallback int // websocket.Default.MaxPayload
+			engine   engineio.Options
+			limit    int
 		}{
-			{"defaults", Options{}, 1 << 20, 4 << 20},
-			{"larger MaxEventBytes alone", Options{MaxEventBytes: 4 << 20}, 1 << 20, 4 << 20},
-			{"smaller", Options{Engine: engineio.Options{MaxPayload: 512}}, 512, 0},
-			{"both larger", Options{MaxEventBytes: 4 << 20, Engine: engineio.Options{MaxPayload: 5 << 18}}, 5 << 18, 4 << 20},
-			{"of the transport", Options{MaxEventBytes: 4 << 20, Engine: engineio.Options{Transports: own}}, 5 << 18, 4 << 20},
+			{"Engine.MaxPayload", 0, engineio.Options{MaxPayload: 512}, 512},
+			{"of the transport", 0, list(ws(768)), 768},
+			{"Engine.MaxPayload before the transport", 0, both, 1024},
+			{"the last of two transports", 0, list(ws(512), ws(1024)), 1024},
+			{"websocket.Default", 640, engineio.Options{}, 640},
+			{"a list without websocket.Default", 640, list(ws(1024)), 1024},
 		}
 		for _, tt := range tests {
-			for name, tr := range map[string]transport.Transport{
-				"websocket": &websocket.Transport{MaxPayload: tt.client}, "polling": &polling.Transport{MaxPayload: tt.client},
-			} {
-				t.Run(tt.name+" "+name, func(t *testing.T) {
-					f := start(t, tt.opts)
+			t.Run(tt.name, func(t *testing.T) {
+				overTransports(t, func(t *testing.T, tr transport.Transport) {
+					before := websocket.Default.MaxPayload
+					defer func() { websocket.Default.MaxPayload = before }()
+					websocket.Default.MaxPayload = tt.fallback
+					f := start(t, Options{Engine: tt.engine})
 					f.namespace("/")
 					p := f.dial(tr)
 					s := f.connect(p, "/")
@@ -597,14 +605,34 @@ func TestOutboundLimits(t *testing.T) {
 					require.ErrorIs(t, s.SendPacket(bg, binary(tt.limit+1)), ErrMessageTooLarge)
 					require.NoError(t, s.SendPacket(bg, text(tt.limit-1)))
 					require.Len(t, p.next(), tt.limit-1)
-					if tt.opts.MaxEventBytes > 0 { // else the envelope and the attachment pass it
-						require.NoError(t, s.SendPacket(bg, binary(tt.limit)))
-						require.Greater(t, len(p.next()), tt.limit)
-					}
+					require.NoError(t, s.SendPacket(bg, binary(tt.limit)))
+					require.Greater(t, len(p.next()), tt.limit)
 					require.True(t, s.Connected())
 					require.Empty(t, f.log.all(), "the caller has the errors")
 				})
-			}
+			})
+		}
+	})
+
+	t.Run("limit of the engine", func(t *testing.T) {
+		before := websocket.Default.MaxPayload
+		defer func() { websocket.Default.MaxPayload = before }()
+		own := struct{ *websocket.Transport }{&websocket.Transport{MaxPayload: 512}}
+		for _, tt := range []struct {
+			name     string
+			fallback int
+			engine   engineio.Options
+			limit    int
+		}{
+			{"defaults", 0, engineio.Options{}, 1 << 20},
+			{"raised websocket.Default", 2 << 20, engineio.Options{}, 2 << 20},
+			{"zero transport", 2 << 20, engineio.Options{Transports: []transport.Transport{&websocket.Transport{}}}, 1 << 20},
+			{"no websocket", 512, engineio.Options{Transports: []transport.Transport{&polling.Transport{MaxPayload: 256}}}, 1 << 20},
+			{"another type after a websocket.Transport", 0,
+				engineio.Options{Transports: []transport.Transport{&websocket.Transport{MaxPayload: 256}, own}}, 1 << 20},
+		} {
+			websocket.Default.MaxPayload = tt.fallback
+			require.Equal(t, tt.limit, largestMessage(&tt.engine), tt.name)
 		}
 	})
 

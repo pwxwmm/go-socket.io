@@ -26,8 +26,9 @@ import (
 //
 // Engine.MaxPayload limits a message besides MaxEventBytes, and a larger MaxEventBytes alone
 // admits no larger envelope or attachment: a raised maxHttpBufferSize of a Node server
-// becomes both of them. When it is zero, the MaxPayload of the websocket.Transport in
-// Engine.Transports applies, 1 MiB by default.
+// becomes both of them. When it is zero, the MaxPayload of the websocket.Transport that the
+// server uses applies, 1 MiB by default: the last one in Engine.Transports, or
+// websocket.Default when that is empty.
 //
 // To send, the envelope with its type byte and each attachment have to fit in it, over
 // polling too. A message that does not fit returns ErrMessageTooLarge and the session stays

@@ -23,6 +23,7 @@ import (
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 	"github.com/sshaplygin/go-socket.io/v2/logger"
 	"github.com/sshaplygin/go-socket.io/v2/parser"
@@ -95,16 +96,24 @@ func NewServer(opts Options) (*Server, error) {
 	return s, nil
 }
 
-// largestMessage returns the limit that the websocket transport of e applies to a message it
-// writes. A transport of another type applies its own, which is not known here.
+// largestMessage returns the limit that the websocket transport which the engine uses for e
+// applies to a message it writes. A transport of another type applies its own, which is not
+// known here.
 func largestMessage(e *engineio.Options) int {
 	if e.MaxPayload > 0 {
 		return e.MaxPayload
 	}
-	for _, t := range e.Transports {
-		if ws, ok := t.(*websocket.Transport); ok && ws.MaxPayload > 0 {
-			return ws.MaxPayload
+	used := transport.Transport(websocket.Default) // of an empty list
+	if len(e.Transports) > 0 {
+		used = nil
+	}
+	for _, t := range e.Transports { // of two with one name the engine uses the last
+		if t.Name() == websocket.Default.Name() {
+			used = t
 		}
+	}
+	if ws, ok := used.(*websocket.Transport); ok && ws.MaxPayload > 0 {
+		return ws.MaxPayload
 	}
 	return payload.DefaultMaxPayload
 }

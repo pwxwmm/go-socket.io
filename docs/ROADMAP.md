@@ -870,7 +870,8 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   one over `MaxEventBytes` is, and its session stays open: `Server.encode` checks the envelope
   with its type byte and each attachment against `Engine.MaxPayload`, whatever the transport
   of the session, for a broadcast too (S1b). When it is zero, the `MaxPayload` of the
-  `websocket.Transport` in `Engine.Transports` applies, 1 MiB by default. Both defaults stay;
+  `websocket.Transport` that the engine uses applies, 1 MiB by default: the last one in
+  `Engine.Transports`, or `websocket.Default` when the list is empty. Both defaults stay;
   a raised `maxHttpBufferSize` of Node becomes `Engine.MaxPayload` and `MaxEventBytes`
   together. Document every limit's option name, unit, default and zero-value
   semantics in the 2.0 API fixture; zero selects the bounded default, not unlimited. The
