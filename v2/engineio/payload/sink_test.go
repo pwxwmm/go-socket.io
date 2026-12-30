@@ -72,6 +72,6 @@ func TestPacketSink(t *testing.T) {
 	require.NoError(t, p.Close())
 	require.Error(t, <-closed)
 	close(stuck.release)
-	<-flushed
+	require.NoError(t, <-flushed)
 	require.Equal(t, []string{"message ", "later"}, sink.got)
 }
