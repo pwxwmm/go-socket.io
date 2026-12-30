@@ -1187,6 +1187,31 @@ func TestConnectNoAnswer(t *testing.T) {
 		}
 	})
 
+	// Shutdown waits for the callback that calls it and so returns when its ctx ends, here
+	// with the socket. Close waits for no callback.
+	t.Run("called from OnConnect", func(t *testing.T) {
+		for want, end := range map[error]func(*Server, context.Context) error{
+			context.Canceled: (*Server).Shutdown,
+			nil:              func(srv *Server, _ context.Context) error { return srv.Close() },
+		} {
+			f := start(t, Options{ConnectTimeout: time.Hour})
+			n := f.namespace("/")
+			result := make(chan error, 1)
+			f.onConnect(n, func(ctx context.Context, _ *Socket) error {
+				result <- end(f.srv, ctx)
+				return nil
+			})
+			left := f.onDisconnect(n)
+			p := f.dial(nil)
+			p.send("0")
+			require.ErrorIs(t, receive(t, result), want)
+			require.Equal(t, "/ server shutting down", receive(t, left))
+			require.Equal(t, "closed", p.next())
+			f.idle()
+			left.none(t)
+		}
+	})
+
 	t.Run("Shutdown at its deadline", func(t *testing.T) {
 		f := start(t, Options{})
 		h := newHold(t)
