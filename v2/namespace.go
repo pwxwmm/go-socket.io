@@ -150,9 +150,9 @@ func (n *Namespace) OnConnect(f func(ctx context.Context, s *Socket) error) erro
 // It is the counterpart of OnConnect: it runs exactly once for each socket whose OnConnect
 // returned nil or, on a namespace without OnConnect, that was connected. It does not run when
 // a middleware or OnConnect returned an error. A client that was rejected at
-// Options.ConnectTimeout gets it when OnConnect returns nil after that. It runs after every other callback of the socket has returned.
-// The socket has left its rooms, and its context has ended; ctx has the values of
-// Socket.Context and is not cancelled.
+// Options.ConnectTimeout gets it when OnConnect returns nil after that. It runs after every
+// other callback of the socket has returned. The socket has left its rooms, and its context
+// has ended; ctx has the values of Socket.Context and is not cancelled.
 //
 // The reason is one of "transport close", "transport error", "ping timeout", "parse error",
 // "client namespace disconnect", "server namespace disconnect", "connect timeout", "server

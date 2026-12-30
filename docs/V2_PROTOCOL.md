@@ -367,8 +367,7 @@ Differences from the Node server:
 - A DISCONNECT for a pending namespace ends its CONNECT without an answer, and an EVENT or ACK
   is dropped. Node closes the session for each of them, with the reason `forced close`, over
   polling with no poll waiting `forced server close`, for the sockets it has and none for the
-  pending one. `socket.io-client` sends none of them before it
-  has read the ack.
+  pending one. `socket.io-client` sends none of them before it has read the ack.
 - In three cases the server keeps a socket that the client has given up, as Node does, because
   a packet does not say to which CONNECT it belongs:
   - `disconnect()` during a pending CONNECT: the client sends nothing and ignores the ack.
@@ -397,9 +396,8 @@ Differences from the Node server:
 - `disconnect()` followed by `connect()` on a connected namespace sends a DISCONNECT and a
   CONNECT in a row. This server ends the socket and connects a new one, and the session goes
   on: in 180 of 180 runs over websocket, polling and after an upgrade. Node often closes the
-  session, and every namespace of the client reconnects: over websocket in 25 of 30 runs, and
-  in 9 of 30 with a middleware of 100 ms; after an upgrade in 5 and 8 of 30; over polling in
-  none.
+  session over websocket and after an upgrade, and every namespace of the client reconnects;
+  how often depends on the timing. Over polling it did so in none of 120 runs.
 - The order of the answers to CONNECTs for different namespaces is not a contract. The CONNECTs
   get their slots in the order of arrival, and each is answered when its callbacks have
   returned; a namespace without callbacks is answered when it gets its slot, and a refused

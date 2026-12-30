@@ -24,6 +24,8 @@ import (
 // workers and subscriptions, never an application-owned broker client. The other methods
 // may still be called after Close: they return, with an error or a result, and do not panic.
 // Close must not panic, and must not call Shutdown or Close of its server, which wait for it.
+// No method ends its goroutine with runtime.Goexit, as FailNow of package testing does: the
+// lock of the socket would stay held, and Shutdown and Close of the server would not return.
 //
 // The server calls AddAll, Del, DelAll and SocketRooms while it holds the lock of the
 // socket, also on the goroutine that reads the connection. These four neither block, on I/O
