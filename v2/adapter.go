@@ -56,6 +56,10 @@ type Adapter interface {
 // which therefore ends the process. A factory that ends that goroutine with runtime.Goexit,
 // as testing.T.FailNow does, has failed.
 //
+// A factory may register middleware and callbacks on nsp with Namespace.Use, OnConnect and
+// OnDisconnect. They are in force for the first client, because nsp accepts one only after
+// the factory returned, and are gone with nsp when the factory fails.
+//
 // Until it has returned, a factory must not broadcast through nsp, call Server.Namespace
 // for the name of nsp, or call Shutdown or Close of its server.
 type AdapterFactory func(ctx context.Context, nsp *Namespace) (Adapter, error)

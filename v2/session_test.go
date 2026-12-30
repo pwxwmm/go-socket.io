@@ -268,7 +268,7 @@ func TestDisconnect(t *testing.T) {
 		s.ses.out.mu.Lock()
 		done := make(chan struct{})
 		go func() { defer close(done); _ = s.Disconnect() }()
-		f.waitStack("pushFarewell")
+		f.waitStack("(*outbound).settle(")
 		free := s.ses.mu.TryLock()
 		if free {
 			s.ses.mu.Unlock()
@@ -465,12 +465,13 @@ func TestOutboundLimits(t *testing.T) {
 
 	t.Run("bytes", func(t *testing.T) {
 		overTransports(t, func(t *testing.T, tr transport.Transport) {
-			f := start(t, Options{OutboundQueueBytes: 100})
+			const budget = controlBytes + 100 // the CONNECT reserves its answer
+			f := start(t, Options{OutboundQueueBytes: budget})
 			f.namespace("/")
 			p := f.dial(tr)
 			s := f.connect(p, "/")
 			f.queued(s.ses, 0)
-			pkt := event(`["b",{"_placeholder":true,"num":0}]`, make([]byte, 100-len(`51-["b",{"_placeholder":true,"num":0}]`)))
+			pkt := event(`["b",{"_placeholder":true,"num":0}]`, make([]byte, budget-len(`51-["b",{"_placeholder":true,"num":0}]`)))
 			require.NoError(t, s.SendPacket(bg, pkt), "a group of exactly the budget")
 			require.Contains(t, p.next(), `51-["b"`)
 			f.queued(s.ses, 0) // its budget is back
@@ -1188,10 +1189,10 @@ func TestServerEnd(t *testing.T) {
 				_, s := f.connectPoller()
 				require.NoError(t, s.SendPacket(bg, event(`["x"]`)))
 				end(s.ses)
-				b := newSocket(n, s.ses)
-				require.ErrorIs(t, b.open(), ErrSocketClosed)
-				require.False(t, b.Connected())
-				require.Nil(t, n.adapter.SocketRooms(b.ID()))
+				b, err := s.ses.admit(&waitingConnect{nsp: n})
+				require.NoError(t, err)
+				require.Nil(t, b, "a CONNECT task on a session that has ended")
+				require.Empty(t, s.ses.waiting)
 			})
 		}
 	})
