@@ -8,9 +8,11 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -341,6 +343,19 @@ func TestFlowKeepsNothing(t *testing.T) {
 	exchange()
 	require.Equal(t, int32(2), written.Load())
 	require.Zero(t, s.in.Load().pending.Load()+s.out.Load().pending.Load())
+}
+
+// TestObservedReaderFails: the reader of a packet of an application's transport, which the session
+// has read for the hook, ends with the error of the transport.
+func TestObservedReaderFails(t *testing.T) {
+	hooks := unobserved()
+	hooks.ReadsPackets = true
+	hooks.PacketRead = func(_ context.Context, _ internal.SessionInfo, p internal.PacketInfo) { assert.Equal(t, 3, p.Bytes) }
+	s := &Session{hooks: hooks}
+	r := s.received("app", frame.String, packet.MESSAGE, io.NopCloser(io.MultiReader(strings.NewReader("abc"), iotest.ErrReader(errWriteFailed))))
+	got, err := io.ReadAll(r)
+	require.Equal(t, "abc", string(got))
+	require.ErrorIs(t, err, errWriteFailed)
 }
 
 // TestFlowCopiesBorrowed: the redactor gets a borrowed payload as it was when it was written,
